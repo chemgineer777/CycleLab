@@ -28,6 +28,7 @@ class RideStoreRobustnessTest {
         runBlocking {
             s.load()
             s.addRides(rides(n))
+            s.flush() // as every real caller (import, sync) does
             s.updateSettings { it.copy(intervalsApiKey = "good-key", historyFrom = "2024-01-01", autoSync = false) }
             s.updateSettings { it.copy(sync = it.sync.copy(processedIds = (1..n).map { i -> "i$i" }.toSet(), backfilledToDay = 19_800)) }
         }
@@ -165,11 +166,23 @@ class RideStoreRobustnessTest {
         val t0 = System.nanoTime(); val r = reopen(); val loadMs = (System.nanoTime() - t0) / 1e6
         assertEquals(2000, r.summaries.value.size)
 
-        val extra = Rides.realisticSummaries(2030).takeLast(30)
+        // A 250-ride sync run stores rides one at a time; summaries.json is now rewritten in batches,
+        // so measure the real cost of that run rather than assuming one full rewrite per ride.
+        val extra = Rides.realisticSummaries(2250).takeLast(250)
+        val writesBefore = File(dir, "summaries.json").lastModified()
         val t1 = System.nanoTime()
-        runBlocking { extra.forEach { r.addRides(listOf(it to ByteArray(16))) } }
+        var rewrites = 0
+        runBlocking {
+            extra.forEach {
+                val before = File(dir, "summaries.json").length() to File(dir, "summaries.json").lastModified()
+                r.addRides(listOf(it to ByteArray(16)))
+                if ((File(dir, "summaries.json").length() to File(dir, "summaries.json").lastModified()) != before) rewrites++
+            }
+            r.flush(); rewrites++
+        }
         val perRideMs = (System.nanoTime() - t1) / 1e6 / extra.size
-        val perRunMb = 250.0 * bytes / 1e6
+        val perRunMb = rewrites * bytes / 1e6
+        check(writesBefore >= 0)
         println("LARGE STORE: summaries.json=${bytes / 1024} KiB (${bytes / 2000} B/ride), load=${"%.0f".format(loadMs)} ms, " +
             "addRides(1 ride)=${"%.1f".format(perRideMs)} ms, 250-ride sync run rewrites ~${"%.0f".format(perRunMb)} MB, " +
             "~${"%.1f".format(perRideMs * 250 / 1000)} s of JSON rewriting")

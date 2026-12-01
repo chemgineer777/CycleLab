@@ -51,6 +51,7 @@ class Importer(private val store: RideStore) {
                 }
             }
             processBatch(batch, c)
+            store.flush()
             ImportResult(c.added, c.skipped, c.failed, c.duplicates)
         }
 
@@ -60,6 +61,7 @@ class Importer(private val store: RideStore) {
             processBatch(chunk.map { it.name to it.readBytes() }, c)
             onProgress("Imported ${c.added} rides…")
         }
+        store.flush()
         ImportResult(c.added, c.skipped, c.failed, c.duplicates)
     }
 
@@ -77,12 +79,13 @@ class Importer(private val store: RideStore) {
 
     private suspend fun processBatch(batch: List<Pair<String, ByteArray>>, c: Counter) = coroutineScope {
         if (batch.isEmpty()) return@coroutineScope
-        val existing = store.summaries.value.keys
+        store.load() // an import can arrive (shared file, cold start) before the UI has loaded the store
         val results = batch.map { (_, bytes) ->
             async(Dispatchers.Default) {
                 when (val r = FitParser.parse(bytes)) {
                     is ParseResult.Success ->
-                        if (r.ride.id in existing) "dup" to null
+                        // Re-importing a ride whose FIT file went missing restores it.
+                        if (store.hasRide(r.ride.id)) "dup" to null
                         else "ok" to (RideAnalyzer.summarize(r.ride) to bytes)
                     is ParseResult.Skipped -> "skip" to null
                     is ParseResult.Failed -> "fail" to null

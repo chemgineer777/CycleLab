@@ -85,6 +85,8 @@ class SyncEngine(
     private val nowEpochSec: () -> Long = { System.currentTimeMillis() / 1000 },
     private val onProgress: (String) -> Unit = {},
     private val onCheckpoint: (SyncState) -> Unit = {},
+    /** Checked before each download; return true to stop (e.g. the user deleted everything). */
+    private val isCancelled: () -> Boolean = { false },
 ) {
     private class Abort : RuntimeException()
 
@@ -121,6 +123,7 @@ class SyncEngine(
                 .sortedByDescending { it.startLocal } // newest first
             for ((i, a) in todo.withIndex()) {
                 if (budget <= 0) return Pass.OUT_OF_BUDGET
+                if (isCancelled()) { state = state.copy(lastError = "Sync cancelled"); throw Abort() }
                 onProgress("$label: downloading ${i + 1} of ${todo.size}")
                 val bytes = try {
                     source.downloadOriginal(a.id).also { consecutiveTransient = 0 }
@@ -136,8 +139,17 @@ class SyncEngine(
                 } ?: continue
                 budget--; downloaded++
                 state = state.copy(failureCounts = state.failureCounts - a.id)
-                // A file that can't be stored must never crash the sync (it would on every future run).
-                val outcome = try { import(a.id, bytes) } catch (e: Exception) { ImportOutcome.UNREADABLE }
+                // Storage I/O failing (disk full) is temporary: retry the ride next run. Anything else
+                // thrown while storing means the file itself is bad - never let it crash every sync.
+                val outcome = try {
+                    import(a.id, bytes)
+                } catch (e: IOException) {
+                    budget++; downloaded--
+                    failTransient(a.id, "Couldn't save ride: ${e.message}")
+                    continue
+                } catch (e: Exception) {
+                    ImportOutcome.UNREADABLE
+                }
                 when (outcome) {
                     ImportOutcome.ADDED -> added++
                     ImportOutcome.DUPLICATE -> dup++

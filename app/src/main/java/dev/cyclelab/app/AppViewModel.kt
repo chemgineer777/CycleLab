@@ -51,6 +51,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val message: StateFlow<String?> = _message.asStateFlow()
     fun messageShown() { _message.value = null }
 
+    /** Sync runs whose result was already shown (declared before init, which uses it). */
+    private val shownSyncResults = HashSet<java.util.UUID>()
+
     private val _loaded = MutableStateFlow(false)
     val loaded: StateFlow<Boolean> = _loaded.asStateFlow()
 
@@ -78,8 +81,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             var first = true // results already finished before the app opened aren't news
             WorkManager.getInstance(app).getWorkInfosForUniqueWorkFlow(SyncWorker.UNIQUE_NOW).collect { infos ->
-                val fresh = infos.filter { it.state == WorkInfo.State.SUCCEEDED && shownSyncResults.add(it.id) }
-                if (!first) fresh.lastOrNull()?.outputData?.getString(SyncWorker.KEY_MESSAGE)?.let { _message.value = it }
+                val fresh = infos.filter { it.state.isFinished && shownSyncResults.add(it.id) }
+                if (!first) fresh.lastOrNull()?.let { info ->
+                    _message.value = info.outputData.getString(SyncWorker.KEY_MESSAGE)
+                        ?: if (info.state == WorkInfo.State.FAILED) "Sync failed – it will retry later" else null
+                }
                 first = false
             }
         }
@@ -112,7 +118,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
-    private val shownSyncResults = HashSet<java.util.UUID>()
 
     /** Sync from intervals.icu now (also what pull-to-refresh calls). */
     fun syncNow() {
@@ -126,15 +131,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun updateSync(athleteId: String, apiKey: String, historyFrom: String, autoSync: Boolean, syncAfter: Boolean) = viewModelScope.launch {
         val before = store.settings.value
-        val credsChanged = before.intervalsApiKey != apiKey.trim() || before.intervalsAthleteId != athleteId.trim()
+        val newId = athleteId.trim().ifBlank { "0" }
+        val credsChanged = before.intervalsApiKey != apiKey.trim() || before.intervalsAthleteId.ifBlank { "0" } != newId
+        if (credsChanged) SyncWorker.cancelRunning(getApplication())
         store.updateSettings {
             it.copy(
-                intervalsAthleteId = athleteId.trim().ifBlank { "0" },
+                intervalsAthleteId = newId,
                 intervalsApiKey = apiKey.trim(),
                 historyFrom = historyFrom.trim(),
                 autoSync = autoSync,
-                // A different account means previously-seen ids are meaningless.
+                // A different account means previously-seen ids are meaningless; the epoch bump
+                // stops a sync already running from saving the old account's progress over this.
                 sync = if (credsChanged) dev.cyclelab.core.sync.SyncState() else it.sync,
+                syncEpoch = if (credsChanged) it.syncEpoch + 1 else it.syncEpoch,
             )
         }
         applySchedule()
@@ -146,7 +155,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (s.syncConfigured && s.autoSync) SyncWorker.schedulePeriodic(getApplication()) else SyncWorker.cancelPeriodic(getApplication())
     }
 
-    fun deleteAll() = runBusy("Deleting…") { store.deleteAll(); "All rides deleted" }
+    fun deleteAll() = runBusy("Deleting…") {
+        SyncWorker.cancelRunning(getApplication())
+        store.deleteAll()
+        "All rides deleted"
+    }
 
     suspend fun loadRide(id: String): Ride? = store.loadRide(id)
 

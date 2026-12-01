@@ -33,30 +33,49 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
 
     override suspend fun doWork(): Result = syncLock.withLock {
         val store = (applicationContext as CycleLabApp).store
-        store.load()
-        val settings = store.settings.value
-        if (!settings.syncConfigured) return Result.success(workDataOf(KEY_MESSAGE to "intervals.icu isn't connected"))
-        val importer = Importer(store)
+        try {
+            store.load()
+            val settings = store.settings.value
+            if (!settings.syncConfigured) return Result.success(workDataOf(KEY_MESSAGE to "intervals.icu isn't connected"))
+            // If rides are deleted or the account changes mid-run, everything this run would save is stale.
+            val epoch = settings.syncEpoch
+            fun stale() = store.settings.value.syncEpoch != epoch
+            val importer = Importer(store)
 
-        val report = withContext(Dispatchers.IO) {
-            val engine = SyncEngine(
-                source = IntervalsIcuClient(settings.intervalsAthleteId.ifBlank { "0" }, settings.intervalsApiKey),
-                // Engine callbacks are blocking; we're on an IO thread so bridging is fine.
-                import = { id, bytes -> runBlocking { importer.importBytes(id, bytes) } },
-                onProgress = { setProgressAsync(workDataOf(KEY_MESSAGE to it)) },
-                onCheckpoint = { st -> runBlocking { store.updateSettings { it.copy(sync = st) } } },
-            )
-            engine.run(settings.sync, SyncOptions(historyFrom = settings.historyFromDate(), maxDownloads = MAX_PER_RUN))
+            val report = withContext(Dispatchers.IO) {
+                val engine = SyncEngine(
+                    source = sourceFactory(settings),
+                    // Engine callbacks are blocking; we're on an IO thread so bridging is fine.
+                    import = { id, bytes -> runBlocking { importer.importBytes(id, bytes) } },
+                    onProgress = { setProgressAsync(workDataOf(KEY_MESSAGE to it)) },
+                    onCheckpoint = { st -> runBlocking { store.updateSettings { if (it.syncEpoch != epoch) it else it.copy(sync = st) } } },
+                    isCancelled = { stale() || isStopped },
+                )
+                engine.run(settings.sync, SyncOptions(historyFrom = settings.historyFromDate(), maxDownloads = MAX_PER_RUN))
+            }
+            store.flush()
+            if (stale()) return Result.success(workDataOf(KEY_MESSAGE to "Sync restarted after your changes"))
+
+            // More history to fetch and no error: keep going in a fresh run.
+            if (report.incomplete && report.state.lastError == null) enqueue(applicationContext, ExistingWorkPolicy.APPEND_OR_REPLACE)
+
+            val msg = report.state.lastError?.let { "Sync stopped: $it" } ?: "intervals.icu: ${report.describe()}"
+            Result.success(workDataOf(KEY_MESSAGE to msg, KEY_ADDED to report.added))
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Never fail silently: report it (the next scheduled run retries).
+            runCatching { store.flush() }
+            Result.success(workDataOf(KEY_MESSAGE to "Sync failed: ${e.message ?: e.javaClass.simpleName}"))
         }
-
-        // More history to fetch and no error: keep going in a fresh run.
-        if (report.incomplete && report.state.lastError == null) enqueue(applicationContext, ExistingWorkPolicy.APPEND_OR_REPLACE)
-
-        val msg = report.state.lastError?.let { "Sync stopped: $it" } ?: "intervals.icu: ${report.describe()}"
-        Result.success(workDataOf(KEY_MESSAGE to msg, KEY_ADDED to report.added))
     }
 
     companion object {
+        /** Where rides come from. Replaceable in tests (e.g. a fake intervals.icu server). */
+        @Volatile var sourceFactory: (dev.cyclelab.app.data.AppSettings) -> dev.cyclelab.core.sync.ActivitySource = { s ->
+            IntervalsIcuClient(s.intervalsAthleteId.ifBlank { "0" }, s.intervalsApiKey)
+        }
+
         const val UNIQUE_NOW = "icu-sync"
         private const val UNIQUE_PERIODIC = "icu-sync-periodic"
         const val KEY_MESSAGE = "message"
@@ -84,5 +103,8 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         }
 
         fun cancelPeriodic(context: Context) = WorkManager.getInstance(context).cancelUniqueWork(UNIQUE_PERIODIC)
+
+        /** Stop an in-flight sync (its saves are discarded anyway once the epoch changes). */
+        fun cancelRunning(context: Context) = WorkManager.getInstance(context).cancelUniqueWork(UNIQUE_NOW)
     }
 }

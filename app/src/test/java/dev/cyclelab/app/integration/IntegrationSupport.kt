@@ -81,6 +81,8 @@ object WorkerWiring {
                 onCheckpoint = { st -> runBlocking { store.updateSettings { it.copy(sync = st) } } },
             )
             engine.run(settings.sync, SyncOptions(historyFrom = settings.historyFromDate(), maxDownloads = maxPerRun))
+                // as SyncWorker does: summaries are written in batches; a failed flush is reported, not thrown
+                .also { runCatching { store.flush() } }
         }
     }
 }
