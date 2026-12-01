@@ -1,0 +1,105 @@
+package dev.cyclelab.app.data
+
+import android.content.ContentResolver
+import android.net.Uri
+import android.provider.OpenableColumns
+import dev.cyclelab.core.fit.FitParser
+import dev.cyclelab.core.fit.ParseResult
+import dev.cyclelab.core.metrics.RideAnalyzer
+import dev.cyclelab.core.model.RideSummary
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import java.io.File
+
+data class ImportResult(val added: Int, val skipped: Int, val failed: Int, val duplicates: Int) {
+    fun describe(): String = buildString {
+        append("Imported $added ride${if (added == 1) "" else "s"}")
+        if (duplicates > 0) append(", $duplicates already imported")
+        if (skipped > 0) append(", $skipped non-cycling skipped")
+        if (failed > 0) append(", $failed unreadable")
+    }
+}
+
+/**
+ * Imports FIT files, gzipped FIT files and zip archives (including a full Garmin Connect
+ * data export) into the [RideStore]. Parsing runs in parallel batches.
+ */
+class Importer(private val store: RideStore) {
+    private class Counter { var added = 0; var skipped = 0; var failed = 0; var duplicates = 0; var seen = 0 }
+
+    suspend fun importUris(resolver: ContentResolver, uris: List<Uri>, onProgress: (String) -> Unit): ImportResult =
+        withContext(Dispatchers.IO) {
+            val c = Counter()
+            val batch = ArrayList<Pair<String, ByteArray>>()
+            for (uri in uris) {
+                val name = displayName(resolver, uri) ?: uri.lastPathSegment ?: "file"
+                resolver.openInputStream(uri)?.use { input ->
+                    if (name.lowercase().endsWith(".zip")) {
+                        // scanZip's callback isn't suspending; we're on an IO thread, so block per batch.
+                        FitParser.scanZip(input, name) { n, bytes ->
+                            batch += n to bytes
+                            if (batch.size >= 16) { runBlocking { processBatch(batch, c) }; batch.clear(); onProgress("Imported ${c.added} rides (${c.seen} files read)…") }
+                        }
+                    } else {
+                        batch += name to input.readBytes()
+                    }
+                }
+            }
+            processBatch(batch, c)
+            ImportResult(c.added, c.skipped, c.failed, c.duplicates)
+        }
+
+    suspend fun importFiles(files: List<File>, onProgress: (String) -> Unit): ImportResult = withContext(Dispatchers.IO) {
+        val c = Counter()
+        files.chunked(16).forEach { chunk ->
+            processBatch(chunk.map { it.name to it.readBytes() }, c)
+            onProgress("Imported ${c.added} rides…")
+        }
+        ImportResult(c.added, c.skipped, c.failed, c.duplicates)
+    }
+
+    /** Parses one downloaded file (intervals.icu sync). Returns true if a new ride was added. */
+    suspend fun importBytes(name: String, bytes: ByteArray): Boolean {
+        val c = Counter()
+        processBatch(listOf(name to bytes), c)
+        return c.added > 0
+    }
+
+    private suspend fun processBatch(batch: List<Pair<String, ByteArray>>, c: Counter) = coroutineScope {
+        if (batch.isEmpty()) return@coroutineScope
+        val existing = store.summaries.value.keys
+        val results = batch.map { (_, bytes) ->
+            async(Dispatchers.Default) {
+                when (val r = FitParser.parse(bytes)) {
+                    is ParseResult.Success ->
+                        if (r.ride.id in existing) "dup" to null
+                        else "ok" to (RideAnalyzer.summarize(r.ride) to bytes)
+                    is ParseResult.Skipped -> "skip" to null
+                    is ParseResult.Failed -> "fail" to null
+                }
+            }
+        }.awaitAll()
+        c.seen += batch.size
+        val toAdd = ArrayList<Pair<RideSummary, ByteArray>>()
+        for ((status, payload) in results) when (status) {
+            "ok" -> toAdd += payload!!
+            "dup" -> c.duplicates++
+            "skip" -> c.skipped++
+            else -> c.failed++
+        }
+        val unique = toAdd.distinctBy { it.first.id }
+        c.duplicates += toAdd.size - unique.size
+        c.added += unique.size
+        store.addRides(unique)
+    }
+
+    private fun displayName(resolver: ContentResolver, uri: Uri): String? = runCatching {
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cur ->
+            if (cur.moveToFirst()) cur.getString(0) else null
+        }
+    }.getOrNull()
+}

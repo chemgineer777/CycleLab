@@ -11,6 +11,7 @@ navigation = "2.9.0"
 coreKtx = "1.16.0"
 work = "2.10.1"
 junit = "4.13.2"
+robolectric = "4.14.1"
 
 [libraries]
 garmin-fit = { module = "com.garmin:fit", version.ref = "garminFit" }
@@ -30,6 +31,10 @@ compose-material3 = { module = "androidx.compose.material3:material3" }
 compose-material-icons = { module = "androidx.compose.material:material-icons-extended" }
 junit = { module = "junit:junit", version.ref = "junit" }
 kotlin-test = { module = "org.jetbrains.kotlin:kotlin-test-junit", version.ref = "kotlin" }
+
+robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectric" }
+compose-ui-test-junit4 = { module = "androidx.compose.ui:ui-test-junit4" }
+compose-ui-test-manifest = { module = "androidx.compose.ui:ui-test-manifest" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

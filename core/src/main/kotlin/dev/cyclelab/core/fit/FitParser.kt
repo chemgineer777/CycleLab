@@ -218,7 +218,8 @@ object FitParser {
             val name = e.name.lowercase()
             when {
                 name.endsWith(".fit") || name.endsWith(".fit.gz") -> onPayload("$label!${e.name}", zip.readBytes())
-                name.endsWith(".zip") -> scanZip(ByteArrayInputStream(zip.readBytes()), "$label!${e.name}", onPayload)
+                // Stream nested zips instead of buffering them: Garmin export parts can be hundreds of MB.
+                name.endsWith(".zip") -> scanZip(object : java.io.FilterInputStream(zip) { override fun close() {} }, "$label!${e.name}", onPayload)
             }
         }
     }

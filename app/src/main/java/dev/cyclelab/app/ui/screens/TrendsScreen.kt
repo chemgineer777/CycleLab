@@ -1,0 +1,203 @@
+package dev.cyclelab.app.ui.screens
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import dev.cyclelab.app.ui.Explainer
+import dev.cyclelab.app.ui.Fmt
+import dev.cyclelab.app.ui.Range
+import dev.cyclelab.app.ui.RangeChips
+import dev.cyclelab.app.ui.SectionCard
+import dev.cyclelab.app.ui.StatRow
+import dev.cyclelab.app.ui.charts.ChartPoint
+import dev.cyclelab.app.ui.charts.LineChart
+import dev.cyclelab.app.ui.charts.LineSeries
+import dev.cyclelab.app.ui.charts.LineStyle
+import dev.cyclelab.app.ui.charts.StackedBar
+import dev.cyclelab.app.ui.charts.StackedBarChart
+import dev.cyclelab.app.ui.theme.LocalChartColors
+import dev.cyclelab.core.fitness.FitnessReport
+import dev.cyclelab.core.fitness.TrendPoint
+import dev.cyclelab.core.metrics.ThresholdMetrics
+import java.time.LocalDate
+import kotlin.math.log10
+import kotlin.math.pow
+import kotlin.math.roundToInt
+
+@Composable
+fun TrendsScreen(report: FitnessReport?, loading: Boolean, onImport: () -> Unit, onDemo: () -> Unit) {
+    if (report == null) {
+        if (!loading) EmptyState(onImport, onDemo)
+        return
+    }
+    var range by rememberSaveable { mutableStateOf(Range.Y1) }
+    val today = LocalDate.now().toEpochDay()
+    val from = range.days?.let { today - it } ?: Long.MIN_VALUE
+    fun List<TrendPoint>.inRange() = filter { it.epochDay >= from }.map { ChartPoint(it.epochDay.toDouble(), it.value) }
+    val cc = LocalChartColors.current
+    val c = report.current
+    val dateLabel: (Double) -> String = { Fmt.month(it.toLong()) }
+    val dateTip: (Double) -> String = { Fmt.fullDate(it.toLong()) }
+
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            StatRow(
+                Triple("FTP", "${Fmt.f0(c.ftp)} W", c.weightKg?.let { "%.2f W/kg".format(c.ftp / it) } ?: c.ftpSource.substringBefore(":")),
+                Triple("VO2max", Fmt.f1(c.vo2MaxEstimate ?: c.deviceVo2Max), when {
+                    c.vo2MaxEstimate != null && c.deviceVo2Max != null -> "Garmin: ${Fmt.f0(c.deviceVo2Max)}"
+                    c.vo2MaxEstimate != null -> "from 5-min power"
+                    c.deviceVo2Max != null -> "Garmin estimate"
+                    else -> "set weight in Settings"
+                }),
+            )
+        }
+        item {
+            StatRow(
+                Triple("Fitness (CTL)", Fmt.f0(c.ctl), "Fatigue (ATL) ${Fmt.f0(c.atl)}"),
+                Triple("Form (TSB)", Fmt.signed(c.tsb, 0), formLabel(c.tsb)),
+            )
+        }
+        item { RangeChips(range) { range = it } }
+
+        item {
+            SectionCard("Fitness, fatigue & form", subtitle = "Training-stress balance (TSS/day). Rising CTL = building fitness; TSB well below 0 = deep fatigue.") {
+                val pmc = report.pmc.filter { it.epochDay >= from }
+                LineChart(
+                    listOf(
+                        LineSeries("Fitness (CTL)", pmc.map { ChartPoint(it.epochDay.toDouble(), it.ctl) }, cc.s1),
+                        LineSeries("Fatigue (ATL)", pmc.map { ChartPoint(it.epochDay.toDouble(), it.atl) }, cc.s2),
+                        LineSeries("Form (TSB)", pmc.map { ChartPoint(it.epochDay.toDouble(), it.tsb) }, cc.s3, LineStyle.Dashed),
+                    ),
+                    xLabel = dateLabel, tooltipX = dateTip, referenceY = 0.0, height = 200.dp,
+                )
+            }
+        }
+        item {
+            SectionCard("Estimated FTP", subtitle = "Critical power fitted to your best 3–30 min efforts in a rolling window. It only moves when you ride hard - set FTP manually in Settings if it looks low.") {
+                LineChart(
+                    listOf(LineSeries("eFTP", report.cpHistory.filter { it.epochDay >= from }.map { ChartPoint(it.epochDay.toDouble(), it.eftp) }, cc.s1)),
+                    xLabel = dateLabel, tooltipX = dateTip, tooltipY = { "${it.roundToInt()} W" },
+                )
+                if (c.cp != null && !c.cp!!.isNaN()) Explainer("Now: CP ${Fmt.f0(c.cp)} W, W′ ${Fmt.f1(c.wPrimeJ?.div(1000))} kJ (your anaerobic reserve above CP).")
+            }
+        }
+        item {
+            SectionCard("VO2max", subtitle = "Estimate = 10.8 × (best 5-min W/kg) + 7. Garmin's own figure is shown when your device records it.") {
+                val series = buildList {
+                    if (report.vo2MaxEstimate.isNotEmpty()) add(LineSeries("From 5-min power", report.vo2MaxEstimate.inRange(), cc.s1))
+                    if (report.deviceVo2Max.isNotEmpty()) add(LineSeries("Garmin", report.deviceVo2Max.inRange(), cc.s2, LineStyle.Dots))
+                }
+                LineChart(series, xLabel = dateLabel, tooltipX = dateTip, yLabel = { "%.0f".format(it) }, tooltipY = { "%.1f".format(it) })
+                if (c.weightKg == null) Explainer("Add your weight in Settings to get the power-based estimate.")
+            }
+        }
+        item {
+            SectionCard("Aerobic efficiency", subtitle = "Efficiency factor = NP ÷ average HR on steady rides. Higher = more watts per heartbeat.") {
+                LineChart(
+                    listOf(
+                        LineSeries("Steady rides", report.efficiency.inRange(), cc.s1, LineStyle.Dots),
+                        LineSeries("28-day median", report.efficiencyRolling.inRange(), cc.s2),
+                    ),
+                    xLabel = dateLabel, tooltipX = dateTip, yLabel = { "%.2f".format(it) }, minSpan = 0.2,
+                )
+            }
+        }
+        if (report.referencePower != null) item {
+            SectionCard(
+                "Heart rate at ${Fmt.f0(report.referencePower)} W",
+                subtitle = "Modelled HR at a fixed power after 1 h, adjusted to 15 °C. Lower = fitter.",
+            ) {
+                LineChart(
+                    listOf(LineSeries("HR", report.hrAtReferencePower.inRange(), cc.s1, LineStyle.Dots)),
+                    xLabel = dateLabel, tooltipX = dateTip, tooltipY = { "%.1f bpm".format(it) }, minSpan = 10.0,
+                )
+            }
+        }
+        item { PowerCurveCard(report) }
+        item {
+            SectionCard("Weekly hours by power zone") {
+                val weeks = report.weekly.filter { it.weekStartEpochDay >= from }.takeLast(52)
+                StackedBarChart(
+                    bars = weeks.map { w -> StackedBar(Fmt.day(w.weekStartEpochDay), w.powerZoneHours) },
+                    segmentNames = ThresholdMetrics.POWER_ZONE_NAMES.map { it.substringBefore(" ") },
+                    colors = cc.sequential,
+                    labelEvery = (weeks.size / 5).coerceAtLeast(1),
+                    valueFormat = { "%.1f h".format(it) },
+                )
+            }
+        }
+        item { Spacer(Modifier.height(24.dp)) }
+    }
+}
+
+@Composable
+fun PowerCurveCard(report: FitnessReport) {
+    val cc = LocalChartColors.current
+    fun toPoints(m: Map<Int, Int>) = m.entries.sortedBy { it.key }.map { ChartPoint(log10(it.key.toDouble()), it.value.toDouble()) }
+    val ticks = listOf(5, 60, 300, 1200, 3600).map { log10(it.toDouble()) }
+    SectionCard("Power curve", subtitle = "Best average power for each duration.") {
+        LineChart(
+            listOf(
+                LineSeries("Last 6 weeks", toPoints(report.powerCurveRecent), cc.s1),
+                LineSeries("6 weeks before", toPoints(report.powerCurvePrevious), cc.s2),
+                LineSeries("All time", toPoints(report.powerCurveAllTime), cc.s3, LineStyle.Dashed),
+            ),
+            xLabel = { Fmt.durationSec(10.0.pow(it).roundToInt()) },
+            tooltipY = { "${it.roundToInt()} W" },
+            xTicks = ticks, height = 200.dp,
+        )
+    }
+}
+
+private fun formLabel(tsb: Double?): String = when {
+    tsb == null -> ""
+    tsb > 15 -> "fresh – detraining if prolonged"
+    tsb > 5 -> "fresh – good for racing"
+    tsb > -10 -> "neutral"
+    tsb > -30 -> "productive fatigue"
+    else -> "very fatigued"
+}
+
+@Composable
+private fun EmptyState(onImport: () -> Unit, onDemo: () -> Unit) {
+    Column(
+        Modifier.fillMaxSize().padding(32.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text("Bring in your rides", style = MaterialTheme.typography.headlineSmall)
+        Spacer(Modifier.height(12.dp))
+        Text(
+            "Import .fit files or your whole Garmin Connect data export (.zip). On garmin.com: Account → Data Management → Export Your Data. " +
+                "Or connect intervals.icu in Settings to sync automatically.",
+            textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(24.dp))
+        Button(onClick = onImport, modifier = Modifier.fillMaxWidth()) { Text("Import FIT / ZIP files") }
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(onClick = onDemo, modifier = Modifier.fillMaxWidth()) { Text("Try with demo data") }
+    }
+}

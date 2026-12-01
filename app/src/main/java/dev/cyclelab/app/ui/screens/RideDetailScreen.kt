@@ -1,0 +1,203 @@
+package dev.cyclelab.app.ui.screens
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import dev.cyclelab.app.ui.Explainer
+import dev.cyclelab.app.ui.Fmt
+import dev.cyclelab.app.ui.KeyValue
+import dev.cyclelab.app.ui.SectionCard
+import dev.cyclelab.app.ui.StatRow
+import dev.cyclelab.app.ui.TableRow
+import dev.cyclelab.app.ui.charts.ChartPoint
+import dev.cyclelab.app.ui.charts.LineChart
+import dev.cyclelab.app.ui.charts.LineSeries
+import dev.cyclelab.app.ui.charts.LineStyle
+import dev.cyclelab.app.ui.theme.LocalChartColors
+import dev.cyclelab.core.fitness.FitnessReport
+import dev.cyclelab.core.metrics.PowerMath
+import dev.cyclelab.core.metrics.ThresholdMetrics
+import dev.cyclelab.core.model.Ride
+import dev.cyclelab.core.model.RideSummary
+import kotlin.math.log10
+import kotlin.math.pow
+import kotlin.math.roundToInt
+
+private const val MAX_POINTS = 600
+
+@Composable
+fun RideDetailScreen(
+    id: String,
+    report: FitnessReport?,
+    summary: RideSummary?,
+    loadRide: suspend (String) -> Ride?,
+) {
+    val row = report?.rides?.firstOrNull { it.id == id }
+    if (row == null || summary == null) { Text("Ride not found", Modifier.padding(24.dp)); return }
+    val ride by produceState<Ride?>(null, id) { value = loadRide(id) }
+    val cc = LocalChartColors.current
+    val minutes: (Double) -> String = { "${it.roundToInt()}′" }
+
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item {
+            Text(Fmt.fullDate(row.epochDay), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+            Text("${row.sessionType.label} · ${row.sessionType.description}" + if (row.indoor) " · indoor" else "",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        item {
+            StatRow(
+                Triple("Time", Fmt.duration(row.movingMin), row.distanceKm?.let { "%.1f km".format(it) }),
+                Triple("TSS", Fmt.f0(row.tss), "IF ${Fmt.f2(row.intensityFactor)}"),
+                Triple("NP", row.normalizedPower?.let { "${Fmt.f0(it)} W" } ?: "–", "avg ${Fmt.f0(row.avgPower)} W"),
+            )
+        }
+        item {
+            StatRow(
+                Triple("Avg HR", Fmt.f0(row.avgHr), summary.maxHr?.let { "max $it" }),
+                Triple("EF", Fmt.f2(row.efficiencyFactor), "W per beat"),
+                Triple("Decoupling", row.decouplingPct?.let { "%.1f%%".format(it) } ?: "–", decouplingLabel(row.decouplingPct)),
+            )
+        }
+
+        // ---- Streams (separate charts: never two y-axes) -----------------------------------------
+        item {
+            SectionCard("Power", subtitle = "30-second average") {
+                val r = ride
+                if (r == null) Explainer("Loading…")
+                else r.streams.power?.let { p ->
+                    LineChart(listOf(LineSeries("Power", downsample(r, PowerMath.rollingMean(p, 30)), cc.s1)),
+                        xLabel = minutes, tooltipY = { "${it.roundToInt()} W" }, includeZero = true)
+                } ?: Explainer("No power data")
+            }
+        }
+        item {
+            SectionCard("Heart rate") {
+                val r = ride
+                if (r == null) Explainer("Loading…")
+                else r.streams.heartRate?.let { h ->
+                    val d = DoubleArray(h.size) { h[it].toDouble() }
+                    LineChart(listOf(LineSeries("HR", downsample(r, d).filter { it.y > 0 }, cc.s2)),
+                        xLabel = minutes, tooltipY = { "${it.roundToInt()} bpm" })
+                } ?: Explainer("No heart-rate data")
+            }
+        }
+        val temps = ride?.streams?.temperature
+        if (temps != null) item {
+            SectionCard("Temperature", subtitle = "Device sensor - reads high in direct sun") {
+                val r = ride!!
+                LineChart(listOf(LineSeries("Temp", downsample(r, DoubleArray(temps.size) { temps[it].toDouble() }).filter { !it.y.isNaN() }, cc.s4)),
+                    xLabel = minutes, tooltipY = { "%.0f °C".format(it) })
+            }
+        }
+
+        // ---- Fatigue ------------------------------------------------------------------------------
+        if (summary.fatigueSegments.size >= 2) item {
+            SectionCard("How you faded", subtitle = "Watts per heartbeat in each segment. A falling line means HR rose relative to power as you tired.") {
+                val segs = summary.fatigueSegments
+                LineChart(
+                    listOf(LineSeries("W per beat", segs.mapNotNull { s -> s.wattsPerBeat?.let { ChartPoint((s.startMin + s.endMin) / 2, it) } }, cc.s1)),
+                    xLabel = minutes, yLabel = { "%.2f".format(it) }, height = 150.dp,
+                )
+                Spacer(Modifier.height(8.dp))
+                TableRow(listOf("Segment", "Avg W", "NP", "HR", "W/beat", "°C"), header = true)
+                segs.forEach { s ->
+                    TableRow(listOf("${s.startMin.roundToInt()}–${s.endMin.roundToInt()}′", Fmt.f0(s.avgPower), Fmt.f0(s.normalizedPower),
+                        Fmt.f0(s.avgHr), Fmt.f2(s.wattsPerBeat), Fmt.f0(s.avgTempC)))
+                }
+            }
+        }
+        summary.hrModel?.let { m ->
+            item {
+                SectionCard("Heart-rate model", subtitle = "HR regressed on smoothed power, elapsed time and temperature (30-s blocks after warm-up)") {
+                    KeyValue("Cardiac drift", "${Fmt.signed(m.bpmPerHour)} bpm / hour", "HR change per hour at the same power")
+                    m.powerFadeWattsPerHour?.let { KeyValue("Power fade", "${Fmt.f0(it)} W / hour", "Power lost per hour at the same HR") }
+                    m.bpmPerWatt?.let { KeyValue("HR cost of power", "${Fmt.f2(it)} bpm per W", "≈ ${Fmt.f0(it * 10)} bpm per +10 W") }
+                    m.bpmPerDegC?.let { KeyValue("Heat effect (this ride)", "${Fmt.signed(it)} bpm / °C", "Time and temperature often rise together; see Insights for the cross-ride estimate") }
+                    KeyValue("Model fit", "R² ${Fmt.f2(m.r2)} on ${m.blocks} blocks")
+                }
+            }
+        }
+        if (summary.durability.isNotEmpty()) item {
+            SectionCard("Durability", subtitle = "Best power available after doing this much work") {
+                val kjs = summary.durability.map { it.afterKj }.distinct().sorted()
+                TableRow(listOf("After") + listOf("1 min", "5 min", "20 min"), header = true)
+                kjs.forEach { kj ->
+                    TableRow(listOf("$kj kJ") + listOf(60, 300, 1200).map { d ->
+                        summary.durability.firstOrNull { it.afterKj == kj && it.durationSec == d }?.let { "${it.watts} W" } ?: "–"
+                    })
+                }
+            }
+        }
+
+        // ---- Zones & power curve ------------------------------------------------------------------
+        if (row.powerZoneSec.sum() > 0) item {
+            SectionCard("Time in power zones", subtitle = "FTP used: ${Fmt.f0(row.ftpUsed)} W") {
+                val total = row.powerZoneSec.sum().toFloat()
+                val maxZ = row.powerZoneSec.max().toFloat()
+                row.powerZoneSec.forEachIndexed { i, sec ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(ThresholdMetrics.POWER_ZONE_NAMES[i], Modifier.width(130.dp), style = MaterialTheme.typography.bodySmall)
+                        Canvas(Modifier.weight(1f).height(14.dp)) {
+                            drawRoundRect(cc.sequential[i], Offset.Zero, Size(size.width * sec / maxZ, size.height), CornerRadius(4.dp.toPx()))
+                        }
+                        Text("${sec / 60}′ · ${(100 * sec / total).roundToInt()}%", Modifier.width(78.dp).padding(start = 6.dp), style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+        }
+        if (summary.mmp.isNotEmpty()) item {
+            SectionCard("Power curve", subtitle = "This ride vs your all-time best") {
+                fun pts(m: Map<Int, Int>) = m.entries.sortedBy { it.key }.map { ChartPoint(log10(it.key.toDouble()), it.value.toDouble()) }
+                LineChart(
+                    listOf(
+                        LineSeries("This ride", pts(summary.mmp), cc.s1),
+                        LineSeries("All time", pts(report.powerCurveAllTime.filterKeys { it <= (summary.mmp.keys.maxOrNull() ?: 0) }), cc.s3, LineStyle.Dashed),
+                    ),
+                    xLabel = { Fmt.durationSec(10.0.pow(it).roundToInt()) }, tooltipY = { "${it.roundToInt()} W" },
+                    xTicks = listOf(5, 60, 300, 1200, 3600).map { log10(it.toDouble()) },
+                )
+            }
+        }
+        item { Spacer(Modifier.height(24.dp)) }
+    }
+}
+
+/** Downsample a 1 Hz stream to at most [MAX_POINTS] points (bucket means), x = elapsed minutes. */
+private fun downsample(ride: Ride, values: DoubleArray): List<ChartPoint> {
+    val n = values.size
+    if (n == 0) return emptyList()
+    val step = (n + MAX_POINTS - 1) / MAX_POINTS
+    return (0 until n step step).map { i ->
+        val end = (i + step).coerceAtMost(n)
+        var sum = 0.0; var cnt = 0
+        for (k in i until end) if (!values[k].isNaN()) { sum += values[k]; cnt++ }
+        ChartPoint(ride.streams.elapsedSec[i] / 60.0, if (cnt > 0) sum / cnt else Double.NaN)
+    }
+}
+
+private fun decouplingLabel(d: Double?) = when {
+    d == null -> "needs 40 min+"
+    d < 5 -> "good endurance"
+    d < 10 -> "some drift"
+    else -> "large drift"
+}
