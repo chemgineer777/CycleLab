@@ -32,7 +32,9 @@ class ScaleReportSanityTest {
             r.fatigue.durabilityCurve.filter { it.pctOfFresh !in 0.0..100.0 }.take(3).forEach { add("durability ${it.pctOfFresh}%") }
             r.weekly.filter { it.hours > 7 * 24 || it.hours < 0 }.take(3).forEach { add("week hours ${it.hours}") }
             // eFTP should not jump more than 10 % within a week except at the very start of the history
-            val cp = r.cpHistory.drop(5)
+            // Compare estimates backed by genuine hard efforts; a low-confidence estimate (endurance-only
+            // riding) legitimately jumps when the next real effort reveals actual fitness.
+            val cp = r.cpHistory.filter { it.confident }
             cp.zipWithNext().filter { (a, b) -> b.epochDay - a.epochDay <= 7 && abs(b.eftp / a.eftp - 1) > 0.10 }.take(3)
                 .forEach { (a, b) -> add("eFTP ${a.eftp.toInt()} (${LocalDate.ofEpochDay(a.epochDay)}) -> ${b.eftp.toInt()} (${LocalDate.ofEpochDay(b.epochDay)})") }
             if (r.temperature.bins.isEmpty()) add("temperature bins empty")

@@ -33,6 +33,7 @@ object RideAnalyzer {
             movingSec = n,
             elapsedSec = ride.totalElapsedSec,
             distanceKm = ride.totalDistanceM?.div(1000.0),
+            utcOffsetSec = ride.utcOffsetSec,
             ascentM = ride.totalAscentM,
             hasPower = p != null,
             hasHr = hr != null,

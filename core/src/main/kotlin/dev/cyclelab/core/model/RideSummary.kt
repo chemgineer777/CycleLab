@@ -19,6 +19,8 @@ data class RideSummary(
     val movingSec: Int,
     val elapsedSec: Int,
     val distanceKm: Double? = null,
+    /** Local UTC offset where the ride happened, so it's counted on the day it was ridden. */
+    val utcOffsetSec: Int? = null,
     val ascentM: Double? = null,
 
     val hasPower: Boolean,

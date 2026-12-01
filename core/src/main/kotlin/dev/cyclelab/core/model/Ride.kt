@@ -48,4 +48,6 @@ class Ride(
     val totalAscentM: Double?,
     val totalElapsedSec: Int,
     val device: DeviceReportedProfile,
+    /** Local time offset where the ride happened (from the device), if recorded. */
+    val utcOffsetSec: Int? = null,
 )

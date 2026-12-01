@@ -202,6 +202,12 @@ object InsightsAnalyzer {
         val featureNames = windows.first().features.keys
         // Overlapping windows: only about one in (horizon / step) is independent.
         val nEff = (windows.size * STEP_DAYS / h).coerceAtLeast(3)
+        // ~12 features are tested per marker: correct for multiple comparisons (Bonferroni) so a
+        // season with no real relationship doesn't usually produce a "finding" by chance.
+        val tested = featureNames.count { f ->
+            val x = windows.map { it.features[f] ?: 0.0 }
+            x.distinct().size >= 3 && x.max() - x.min() >= minMeaningfulRange(f)
+        }.coerceAtLeast(1)
         val correlations = featureNames.mapNotNull { f ->
             val x = windows.map { it.features[f] ?: 0.0 }
             if (x.distinct().size < 3) return@mapNotNull null
@@ -214,7 +220,7 @@ object InsightsAnalyzer {
                 feature = f, spearman = rho, windows = windows.size,
                 responseTopThirdPct = order.takeLast(third).map { y[it] }.average(),
                 responseBottomThirdPct = order.take(third).map { y[it] }.average(),
-                significant = isSignificant(rho, nEff),
+                significant = isSignificant(rho, nEff, alpha = 0.05 / tested),
             )
         }.sortedByDescending { abs(it.spearman) }
 
@@ -265,18 +271,48 @@ object InsightsAnalyzer {
         else -> 0.0
     }
 
-    /** Two-sided 5% test of a (Spearman) correlation via t = r*sqrt((n-2)/(1-r^2)). */
-    fun isSignificant(r: Double, n: Int): Boolean {
+    /** Two-sided test of a (Spearman) correlation via t = r*sqrt((n-2)/(1-r^2)), df = n-2. */
+    fun isSignificant(r: Double, n: Int, alpha: Double = 0.05): Boolean {
         if (n < 4 || r.isNaN()) return false
-        val df = n - 2
-        val t = abs(r) * kotlin.math.sqrt(df / (1 - r * r).coerceAtLeast(1e-9))
-        return t >= tCritical(df)
+        val df = n - 2.0
+        val t = abs(r) * kotlin.math.sqrt(df / (1 - r * r).coerceAtLeast(1e-12))
+        return twoSidedP(t, df) < alpha
     }
 
-    private fun tCritical(df: Int): Double = when {
-        df <= 1 -> 12.71; df == 2 -> 4.30; df == 3 -> 3.18; df == 4 -> 2.78; df == 5 -> 2.57
-        df == 6 -> 2.45; df == 7 -> 2.36; df == 8 -> 2.31; df == 9 -> 2.26; df == 10 -> 2.23
-        df <= 12 -> 2.18; df <= 15 -> 2.13; df <= 20 -> 2.09; df <= 30 -> 2.04; else -> 1.98
+    /** Two-sided p-value of Student's t: I_{df/(df+t^2)}(df/2, 1/2). */
+    fun twoSidedP(t: Double, df: Double): Double = regIncBeta(df / (df + t * t), df / 2, 0.5)
+
+    /** Regularized incomplete beta I_x(a, b) (continued fraction, Numerical Recipes). */
+    private fun regIncBeta(x: Double, a: Double, b: Double): Double {
+        if (x <= 0) return 0.0
+        if (x >= 1) return 1.0
+        val lnFront = lnGamma(a + b) - lnGamma(a) - lnGamma(b) + a * kotlin.math.ln(x) + b * kotlin.math.ln(1 - x)
+        return if (x < (a + 1) / (a + b + 2)) kotlin.math.exp(lnFront) * betaCf(x, a, b) / a
+        else 1 - kotlin.math.exp(lnFront) * betaCf(1 - x, b, a) / b
+    }
+
+    private fun betaCf(x: Double, a: Double, b: Double): Double {
+        val tiny = 1e-30
+        var c = 1.0; var d = 1 - (a + b) * x / (a + 1); if (abs(d) < tiny) d = tiny; d = 1 / d
+        var h = d
+        for (m in 1..300) {
+            val m2 = 2 * m
+            var aa = m * (b - m) * x / ((a + m2 - 1) * (a + m2))
+            d = 1 + aa * d; if (abs(d) < tiny) d = tiny; c = 1 + aa / c; if (abs(c) < tiny) c = tiny; d = 1 / d; h *= d * c
+            aa = -(a + m) * (a + b + m) * x / ((a + m2) * (a + m2 + 1))
+            d = 1 + aa * d; if (abs(d) < tiny) d = tiny; c = 1 + aa / c; if (abs(c) < tiny) c = tiny; d = 1 / d
+            val del = d * c; h *= del
+            if (abs(del - 1) < 1e-12) break
+        }
+        return h
+    }
+
+    private fun lnGamma(z: Double): Double {
+        val g = doubleArrayOf(76.18009172947146, -86.50532032941677, 24.01409824083091, -1.231739572450155, 0.1208650973866179e-2, -0.5395239384953e-5)
+        var y = z; val tmp = z + 5.5 - (z + 0.5) * kotlin.math.ln(z + 5.5)
+        var ser = 1.000000000190015
+        for (c in g) { y += 1; ser += c / y }
+        return -tmp + kotlin.math.ln(2.5066282746310005 * ser / z)
     }
 
     /** Distinct [span]-day periods containing at least one of [days] (sessions in one period share a response). */

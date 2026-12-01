@@ -36,17 +36,20 @@ object FitnessAnalyzer {
         today: LocalDate? = null,
     ): FitnessReport {
         val zone = ZoneId.of(settings.zoneId)
-        val rides = summaries.distinctBy { it.id }.sortedBy { it.startEpochSec }
-        val days = rides.map { Instant.ofEpochSecond(it.startEpochSec).atZone(zone).toLocalDate().toEpochDay() }
-        val endDay = maxOf(today?.toEpochDay() ?: LocalDate.now(zone).toEpochDay(), days.lastOrNull() ?: 0L)
+        val rides = dedupeOverlapping(summaries.distinctBy { it.id }).sortedBy { it.startEpochSec }
+        // A ride belongs to the local day it was ridden on (device-recorded offset), so travelling -
+        // or the phone changing zone - doesn't move history around. Older files without it use [zone].
+        val days = rides.map { dayOf(it, zone) }
+        val endDay = maxOf(today?.toEpochDay() ?: LocalDate.now(zone).toEpochDay(), days.maxOrNull() ?: 0L)
         val window = settings.rollingWindowDays
+        val byDay = DayIndex(days)
 
         // ---- Thresholds over time ------------------------------------------------------------
         val rollingCurves = LinkedHashMap<Long, Map<Int, Int>>() // day -> rolling mean-max curve
         val cpHistory = ArrayList<CpEstimate>()
         var lastCredible: CpEstimate? = null
         for (d in days.distinct()) {
-            val inWindow = rides.indices.filter { days[it] in (d - window + 1)..d && rides[it].hasPower }
+            val inWindow = byDay.between(d - window + 1, d).filter { rides[it].hasPower }
             val curve = maxCurve(inWindow.map { rides[it].mmp })
             rollingCurves[d] = curve
             if (inWindow.size < 3) continue
@@ -57,7 +60,7 @@ object FitnessAnalyzer {
             val credible = raw.cp != null && (raw.wPrimeJ ?: 0.0) >= MIN_CREDIBLE_WPRIME &&
                 curve.any { (t, w) -> t in CP_MIN_DUR..360 && w >= 1.2 * raw.cp }
             val anchor = lastCredible
-            cpHistory += if (credible || anchor == null) raw else {
+            cpHistory += if (credible) raw.copy(confident = true) else if (anchor == null) raw else {
                 val weeks = (d - anchor.epochDay) / 7.0
                 val floor = anchor.eftp * maxOf(0.7, 1 - 0.01 * weeks)
                 if (raw.eftp >= floor) raw
@@ -93,7 +96,7 @@ object FitnessAnalyzer {
         val vo2 = if (weight != null) best5.map { TrendPoint(it.epochDay, vo2MaxFromFiveMin(it.value, weight)) } else emptyList()
         val deviceVo2 = dated.mapNotNull { r -> r.summary.deviceVo2Max?.let { TrendPoint(r.day, it) } }
 
-        val efPoints = dated.filter { isSteadyAerobic(it) }.map { TrendPoint(it.day, it.summary.efficiencyFactor!!) }
+        val efPoints = normalizedEfficiency(dated, pmc.associate { it.epochDay to it.ctl })
         val efRolling = rollingMedian(efPoints, EF_ROLLING_DAYS, minPoints = 3, fromDay = days.firstOrNull() ?: endDay, toDay = endDay)
 
         // ---- Temperature & fatigue --------------------------------------------------------------
@@ -139,11 +142,7 @@ object FitnessAnalyzer {
             tsb = lastPmc?.tsb,
         )
 
-        // Heat lowers EF, so seasonal temperature swings would masquerade as fitness changes.
-        val efAdjusted = if (temperature.efPerDegC == null) efPoints else dated.filter { isSteadyAerobic(it) }.map { r ->
-            val t = r.summary.avgTempC
-            TrendPoint(r.day, r.summary.efficiencyFactor!! - if (t != null) temperature.efPerDegC * (t - 15.0) else 0.0)
-        }
+        val efAdjusted = efPoints
         // "What worked" needs markers that can fall as well as rise, on time: a 60-day rolling best
         // hides a decline for two months and then books it against whatever training came later.
         // So use only credible CP fits (genuine hard efforts) over a short window, and best 5-min
@@ -151,10 +150,14 @@ object FitnessAnalyzer {
         val shortCp = ArrayList<TrendPoint>()
         val shortBest5 = ArrayList<TrendPoint>()
         for (d in days.distinct()) {
-            val inWin = rides.indices.filter { days[it] in (d - MARKER_WINDOW_DAYS + 1)..d && rides[it].hasPower }
+            val inWin = byDay.between(d - MARKER_WINDOW_DAYS + 1, d).filter { rides[it].hasPower }
             if (inWin.isEmpty()) continue
             val curve = maxCurve(inWin.map { rides[it].mmp })
-            curve[300]?.let { shortBest5 += TrendPoint(d, it.toDouble()) }
+            // Only a window that contains a genuinely hard 5-min effort says anything about 5-min
+            // fitness; otherwise the "best" is just endurance pace and the marker swings wildly.
+            val p5 = curve[300]
+            val p20 = curve[1200]
+            if (p5 != null && (p20 == null || p5 >= 1.1 * p20)) shortBest5 += TrendPoint(d, p5.toDouble())
             val fit = fitCp(curve, d) ?: continue
             if (fit.cp != null && (fit.wPrimeJ ?: 0.0) >= MIN_CREDIBLE_WPRIME && curve.any { (t, w) -> t in CP_MIN_DUR..360 && w >= 1.2 * fit.cp }) {
                 shortCp += TrendPoint(d, fit.cp)
@@ -221,7 +224,8 @@ object FitnessAnalyzer {
             if (cp <= 0 || wp <= 0) continue
             fun model(t: Int) = cp + wp / t
             val violations = pts.count { (t, w) -> w > model(t) * 1.015 }
-            val support = pts.filter { (t, w) -> w >= model(t) * 0.985 && w <= model(t) * 1.015 }
+            // Real maximal efforts scatter a little around the model; ~3% below still counts as on the curve.
+            val support = pts.filter { (t, w) -> w >= model(t) * 0.97 && w <= model(t) * 1.015 }
             val better = violations < bestViolations ||
                 (violations == bestViolations && support.size > (bestSupport?.size ?: 0)) ||
                 (violations == bestViolations && support.size == bestSupport?.size &&
@@ -289,12 +293,86 @@ object FitnessAnalyzer {
 
     fun rollingMedian(points: List<TrendPoint>, days: Int, minPoints: Int, fromDay: Long, toDay: Long): List<TrendPoint> {
         if (points.isEmpty()) return emptyList()
+        val sorted = points.sortedBy { it.epochDay }
         val out = ArrayList<TrendPoint>()
+        var lo = 0; var hi = 0
         for (d in fromDay..toDay) {
-            val win = points.filter { it.epochDay in (d - days + 1)..d }.map { it.value }
-            if (win.size >= minPoints) out += TrendPoint(d, Stats.median(win))
+            while (hi < sorted.size && sorted[hi].epochDay <= d) hi++
+            while (lo < hi && sorted[lo].epochDay <= d - days) lo++
+            if (hi - lo >= minPoints) out += TrendPoint(d, Stats.median(sorted.subList(lo, hi).map { it.value }))
         }
         return out
+    }
+
+    fun dayOf(s: RideSummary, zone: ZoneId): Long =
+        (s.utcOffsetSec?.let { Instant.ofEpochSecond(s.startEpochSec + it).atZone(java.time.ZoneOffset.UTC).toLocalDate() }
+            ?: Instant.ofEpochSecond(s.startEpochSec).atZone(zone).toLocalDate()).toEpochDay()
+
+    /** Ride indices by day, for O(log n) window lookups (instead of scanning every ride per day). */
+    private class DayIndex(days: List<Long>) {
+        private val order = days.indices.sortedBy { days[it] }
+        private val sortedDays = order.map { days[it] }.toLongArray()
+        fun between(from: Long, to: Long): List<Int> {
+            var i = java.util.Arrays.binarySearch(sortedDays, from).let { if (it < 0) -it - 1 else it }
+            while (i > 0 && sortedDays[i - 1] >= from) i--
+            val out = ArrayList<Int>()
+            while (i < sortedDays.size && sortedDays[i] <= to) { out += order[i]; i++ }
+            return out
+        }
+    }
+
+    /**
+     * The same ride recorded on two devices (head unit + watch) arrives as two files a few seconds
+     * apart. Rides overlapping by 90%+ of the shorter one are one ride: keep the richer recording.
+     */
+    fun dedupeOverlapping(rides: List<RideSummary>): List<RideSummary> {
+        fun end(r: RideSummary) = r.startEpochSec + maxOf(r.elapsedSec, r.movingSec)
+        fun score(r: RideSummary) = (if (r.hasPower) 2_000_000 else 0) + (if (r.hasHr) 1_000_000 else 0) + r.movingSec
+        val kept = ArrayList<RideSummary>()
+        for (r in rides.sortedBy { it.startEpochSec }) {
+            val clash = kept.indexOfLast { k ->
+                val overlap = minOf(end(k), end(r)) - maxOf(k.startEpochSec, r.startEpochSec)
+                val shorter = minOf(end(k) - k.startEpochSec, end(r) - r.startEpochSec).coerceAtLeast(1)
+                overlap >= 0.9 * shorter
+            }
+            if (clash < 0) kept += r else if (score(r) > score(kept[clash])) kept[clash] = r
+        }
+        return kept
+    }
+
+    /**
+     * Efficiency factor on steady rides, normalised so the trend reflects fitness rather than
+     * conditions: indoor riding (no cooling, fan), intensity (EF rises with IF) and outdoor heat are
+     * estimated together from your own rides (controlling for fitness via CTL) and adjusted to an
+     * outdoor, 15 degC, IF 0.70 equivalent.
+     */
+    fun normalizedEfficiency(rides: List<DatedRide>, ctlByDay: Map<Long, Double>): List<TrendPoint> {
+        val steady = rides.filter { isSteadyAerobic(it) }
+        if (steady.size < 12) return steady.map { TrendPoint(it.day, it.summary.efficiencyFactor!!) }
+        val indoorN = steady.count { it.summary.indoor }
+        val useIndoor = indoorN >= 5 && steady.size - indoorN >= 5
+        val outdoorTemps = steady.filter { !it.summary.indoor && it.summary.avgTempC != null }.map { it.summary.avgTempC!! }
+        val useTemp = outdoorTemps.size >= 10 && Stats.stdDev(outdoorTemps) >= 3.0
+        val ifs = steady.map { it.metrics.intensityFactor!! }
+        val useIf = Stats.stdDev(ifs) >= 0.03
+        fun tempTerm(r: DatedRide) = if (!r.summary.indoor && r.summary.avgTempC != null) r.summary.avgTempC!! - 15.0 else 0.0
+        val rows = steady.map { r ->
+            buildList {
+                if (useIndoor) add(if (r.summary.indoor) 1.0 else 0.0)
+                if (useIf) add(r.metrics.intensityFactor!! - 0.70)
+                if (useTemp) add(tempTerm(r))
+                add(ctlByDay[r.day] ?: 0.0)
+            }.toDoubleArray()
+        }
+        val reg = Stats.ols(rows, steady.map { it.summary.efficiencyFactor!! }) ?: return steady.map { TrendPoint(it.day, it.summary.efficiencyFactor!!) }
+        return steady.mapIndexed { i, r ->
+            var k = 1
+            var adj = r.summary.efficiencyFactor!!
+            if (useIndoor) adj -= reg.coefficients[k++] * rows[i][k - 2]
+            if (useIf) adj -= reg.coefficients[k++] * rows[i][k - 2]
+            if (useTemp) adj -= reg.coefficients[k++] * rows[i][k - 2]
+            TrendPoint(r.day, adj)
+        }
     }
 
     private fun referencePower(rides: List<DatedRide>): Double? {
@@ -312,7 +390,8 @@ object FitnessAnalyzer {
     }
 
     private fun temperatureAnalysis(rides: List<DatedRide>, refPower: Double?, ctlByDay: Map<Long, Double>): TemperatureAnalysis {
-        val withTemp = rides.filter { it.summary.avgTempC != null }
+        // Indoor rides record room temperature and get fan cooling: they say nothing about heat.
+        val withTemp = rides.filter { it.summary.avgTempC != null && !it.summary.indoor }
         val bins = listOf(
             "< 5 °C" to (-99.0 to 5.0), "5–10 °C" to (5.0 to 10.0), "10–15 °C" to (10.0 to 15.0),
             "15–20 °C" to (15.0 to 20.0), "20–25 °C" to (20.0 to 25.0), "25–30 °C" to (25.0 to 30.0), "≥ 30 °C" to (30.0 to 99.0),

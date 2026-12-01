@@ -23,6 +23,14 @@ class FitnessAnalyzerTest {
         assertEquals(20000.0, est.wPrimeJ!!, 800.0)
     }
 
+    @Test fun studentTPValuesMatchTables() {
+        // two-sided 5% critical values from t tables
+        for ((t, df) in listOf(12.706 to 1.0, 2.228 to 10.0, 2.042 to 30.0, 1.984 to 100.0)) {
+            assertEquals(0.05, dev.cyclelab.core.insights.InsightsAnalyzer.twoSidedP(t, df), 0.001, "t=$t df=$df")
+        }
+        assertEquals(1.0, dev.cyclelab.core.insights.InsightsAnalyzer.twoSidedP(0.0, 10.0), 1e-9)
+    }
+
     @Test fun ctlConvergesToDailyLoad() {
         val start = LocalDate.of(2026, 1, 1)
         val rides = (0 until 200).map { d ->

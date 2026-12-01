@@ -15,6 +15,7 @@ data class AthleteThresholds(
 
 @Serializable
 enum class SessionType(val label: String, val description: String) {
+
     RECOVERY("Recovery", "Short and very easy (IF < 0.6)"),
     ENDURANCE("Endurance", "Steady zone 2 riding"),
     LONG_ENDURANCE("Long endurance", "3 h+ mostly aerobic"),
@@ -24,7 +25,10 @@ enum class SessionType(val label: String, val description: String) {
     VO2MAX("VO2max", "8 min+ at 106-120% FTP"),
     ANAEROBIC("Anaerobic", "3 min+ above 120% FTP"),
     RACE_OR_HARD_GROUP("Race / hard group", "75 min+, hard and surgy (VI > 1.15, IF > 0.85, 5 min+ above 120% FTP)"),
-    HR_ONLY("No power", "No power data - HR only"),
+    HR_ONLY("No power", "No power data - HR only");
+
+    /** Up to 10 characters, for tables. */
+    val shortLabel: String get() = when (this) { RACE_OR_HARD_GROUP -> "Race/group"; LONG_ENDURANCE -> "Long endur"; else -> label.take(10) }
 }
 
 /** Metrics that depend on thresholds; derived from a [RideSummary] on demand. */

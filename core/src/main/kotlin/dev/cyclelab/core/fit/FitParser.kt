@@ -1,6 +1,8 @@
 package dev.cyclelab.core.fit
 
+import com.garmin.fit.ActivityMesg
 import com.garmin.fit.Decode
+import com.garmin.fit.FileIdMesg
 import com.garmin.fit.FitRuntimeException
 import com.garmin.fit.MaxMetDataMesg
 import com.garmin.fit.MesgBroadcaster
@@ -70,13 +72,15 @@ object FitParser {
         val decode = Decode()
 
         val records = ArrayList<Rec>(8192)
-        var session: SessionMesg? = null
         var profileWeight: Double? = null
         var zonesFtp: Int? = null
         var zonesMaxHr: Int? = null
         var zonesLthr: Int? = null
         var vo2: Double? = null
         var sportMesgSport: Sport? = null
+        val sessions = ArrayList<SessionMesg>()
+        var fileType: com.garmin.fit.File? = null
+        var utcOffset: Int? = null
 
         val b = MesgBroadcaster(decode)
         b.addListener { m: RecordMesg ->
@@ -91,7 +95,13 @@ object FitParser {
                 temp = m.temperature?.toFloat(),
             )
         }
-        b.addListener { m: SessionMesg -> if (session == null) session = m }
+        b.addListener { m: SessionMesg -> sessions += m }
+        b.addListener { m: FileIdMesg -> if (fileType == null) fileType = m.type }
+        b.addListener { m: ActivityMesg ->
+            // Garmin writes the device's local time here; the difference is the ride's UTC offset.
+            val local = m.localTimestamp; val utc = m.timestamp?.timestamp
+            if (local != null && utc != null && kotlin.math.abs(local - utc) <= 14 * 3600) utcOffset = (local - utc).toInt()
+        }
         b.addListener { m: SportMesg -> if (sportMesgSport == null) sportMesgSport = m.sport }
         b.addListener { m: UserProfileMesg -> m.weight?.let { if (it in 30f..200f) profileWeight = it.toDouble() } }
         b.addListener { m: ZonesTargetMesg ->
@@ -107,11 +117,29 @@ object FitParser {
         try {
             decode.read(BufferedInputStream(ByteArrayInputStream(bytes)), b, b)
         } catch (e: FitRuntimeException) {
-            // Truncated / slightly corrupt files are common (battery died, etc.). Keep what decoded.
+            // A file that simply ends early (battery died, interrupted save) keeps what decoded. A
+            // full-length file that fails is damaged in the middle: its data can't be trusted, and a
+            // partial copy must not stand in for a good upload of the same ride.
             if (records.isEmpty()) return ParseResult.Failed("Corrupt FIT file: ${e.message}")
+            if (isFullLength(bytes)) return ParseResult.Failed("Damaged FIT file (checksum/decode error): ${e.message}")
+        }
+        if (isFullLength(bytes) && !runCatching { Decode().checkFileIntegrity(ByteArrayInputStream(bytes)) }.getOrDefault(false)) {
+            return ParseResult.Failed("Damaged FIT file (checksum mismatch)")
         }
 
-        val s = session
+        fileType?.let { if (it != com.garmin.fit.File.ACTIVITY) return ParseResult.Skipped("Not an activity file (${it.name.lowercase()})") }
+
+        // Multisport files (triathlon, brick) hold one session per leg: keep only the cycling legs.
+        val cyclingSessions = sessions.filter { it.sport in CYCLING_SPORTS }
+        if (sessions.isNotEmpty() && cyclingSessions.isEmpty()) return ParseResult.Skipped("Sport is ${sessions.first().sport}")
+        if (cyclingSessions.isNotEmpty() && cyclingSessions.size < sessions.size) {
+            val ranges = cyclingSessions.mapNotNull { cs ->
+                val st = cs.startTime?.timestamp ?: return@mapNotNull null
+                st..(cs.timestamp?.timestamp ?: (st + (cs.totalElapsedTime ?: 0f).toLong()))
+            }
+            records.retainAll { r -> ranges.any { r.t in it } }
+        }
+        val s = cyclingSessions.firstOrNull() ?: sessions.firstOrNull()
         // Session is authoritative; files without one (crashed recording) may still carry a Sport message.
         val sport = s?.sport ?: sportMesgSport
         if (sport != null && sport !in CYCLING_SPORTS) return ParseResult.Skipped("Sport is $sport")
@@ -133,8 +161,9 @@ object FitParser {
                 subSport = (subSport ?: SubSport.GENERIC).name,
                 indoor = subSport in INDOOR_SUBSPORTS,
                 streams = streams,
-                totalDistanceM = s?.totalDistance?.toDouble(),
-                totalAscentM = s?.totalAscent?.toDouble(),
+                totalDistanceM = cyclingSessions.mapNotNull { it.totalDistance?.toDouble() }.takeIf { it.isNotEmpty() }?.sum() ?: s?.totalDistance?.toDouble(),
+                totalAscentM = cyclingSessions.mapNotNull { it.totalAscent?.toDouble() }.takeIf { it.isNotEmpty() }?.sum() ?: s?.totalAscent?.toDouble(),
+                utcOffsetSec = utcOffset,
                 totalElapsedSec = (records.last().t - records.first().t).toInt(),
                 device = DeviceReportedProfile(
                     weightKg = profileWeight,
@@ -145,6 +174,15 @@ object FitParser {
                 ),
             )
         )
+    }
+
+    /** True when the file is as long as its header says (so a decode error isn't just truncation). */
+    private fun isFullLength(bytes: ByteArray): Boolean {
+        if (bytes.size < 12) return false
+        val headerSize = bytes[0].toInt() and 0xff
+        val dataSize = (bytes[4].toLong() and 0xff) or ((bytes[5].toLong() and 0xff) shl 8) or
+            ((bytes[6].toLong() and 0xff) shl 16) or ((bytes[7].toLong() and 0xff) shl 24)
+        return bytes.size >= headerSize + dataSize + 2
     }
 
     /** Resample to 1 Hz: hold values across short gaps (smart recording), drop long gaps (pauses). */

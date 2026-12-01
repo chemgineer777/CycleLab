@@ -37,6 +37,15 @@ Options:
 private val json = Json { prettyPrint = false; ignoreUnknownKeys = true; allowSpecialFloatingPointValues = true }
 
 fun main(args: Array<String>) {
+    try {
+        run(args)
+    } catch (e: OutOfMemoryError) {
+        System.err.println("\nOut of memory - try a larger heap, e.g. JAVA_OPTS=-Xmx2g")
+        exitProcess(3)
+    }
+}
+
+private fun run(args: Array<String>) {
     System.setOut(java.io.PrintStream(java.io.FileOutputStream(java.io.FileDescriptor.out), true, "UTF-8"))
     if (args.isEmpty() || args.contains("-h") || args.contains("--help")) { println(USAGE.trimIndent()); return }
     if (args[0] == "sync") { sync(args.drop(1)); return }
@@ -73,7 +82,11 @@ fun main(args: Array<String>) {
             .onFailure { System.err.println("Ignoring unreadable cache: ${it.message}") }
     }
 
-    val pool = Executors.newFixedThreadPool(Runtime.getRuntime().availableProcessors())
+    val threads = Runtime.getRuntime().availableProcessors()
+    // Daemon threads so an error on the main thread can never leave the JVM hanging.
+    val pool = Executors.newFixedThreadPool(threads) { r -> Thread(r).apply { isDaemon = true } }
+    // Bound files in flight: an export can be gigabytes, so never queue it all in memory.
+    val inFlight = java.util.concurrent.Semaphore(threads * 2)
     val found = AtomicInteger(); val parsed = AtomicInteger(); val skipped = AtomicInteger(); val failed = AtomicInteger()
     val summaries = ConcurrentHashMap<String, RideSummary>()
     cache.forEach { (_, s) -> summaries[s.id] = s }
@@ -83,17 +96,20 @@ fun main(args: Array<String>) {
         FitParser.findFitPayloads(p) { name, bytes ->
             found.incrementAndGet()
             if (cache.containsKey(name)) return@findFitPayloads
+            inFlight.acquire()
             pool.submit {
-                when (val res = FitParser.parse(bytes)) {
+                try { when (val res = FitParser.parse(bytes)) {
                     is ParseResult.Success -> {
                         val s = RideAnalyzer.summarize(res.ride)
-                        summaries[s.id] = s; cache[name] = s
+                        // Same ride twice (re-upload, damaged copy): keep the more complete one.
+                        summaries.merge(s.id, s) { a, b -> if (b.movingSec > a.movingSec) b else a }
+                        cache[name] = s
                         val n = parsed.incrementAndGet()
                         if (n % 50 == 0) System.err.print("\rParsed $n rides…")
                     }
                     is ParseResult.Skipped -> skipped.incrementAndGet()
                     is ParseResult.Failed -> { failed.incrementAndGet(); System.err.println("\n$name: ${res.reason}") }
-                }
+                } } finally { inFlight.release() }
             }
         }
     }

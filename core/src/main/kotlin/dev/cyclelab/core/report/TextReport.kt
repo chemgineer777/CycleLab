@@ -119,7 +119,7 @@ object TextReport {
         h2("Recent rides")
         appendLine(row("Date", "Type", "Min", "TSS", "IF", "NP", "HR", "EF", "Decpl", "°C", width = 11))
         rides.takeLast(15).reversed().forEach {
-            appendLine(row(LocalDate.ofEpochDay(it.epochDay).toString(), it.sessionType.label.take(10), it.movingMin.f0(), it.tss.f0(),
+            appendLine(row(LocalDate.ofEpochDay(it.epochDay).toString(), it.sessionType.shortLabel, it.movingMin.f0(), it.tss.f0(),
                 it.intensityFactor?.f2() ?: "-", it.normalizedPower?.f0() ?: "-", it.avgHr?.f0() ?: "-",
                 it.efficiencyFactor?.f2() ?: "-", it.decouplingPct?.let { d -> "${d.f1()}%" } ?: "-", it.avgTempC?.f0() ?: "-", width = 11))
         }
@@ -129,7 +129,8 @@ object TextReport {
     private fun StringBuilder.h2(s: String) { appendLine(); appendLine(s); appendLine("-".repeat(s.length)) }
     private fun StringBuilder.line(k: String, v: String) = appendLine("  ${k.padEnd(26)} $v")
     private fun row(vararg cells: String, width: Int = 12): String =
-        cells.mapIndexed { i, s -> if (i == 0) s.padEnd(maxOf(width, 16)) else s.padStart(width) }.joinToString("")
+        // Always keep at least one space between columns, even when a cell is wider than its column.
+        cells.mapIndexed { i, s -> if (i == 0) s.padEnd(maxOf(width, 16)) else " " + s.padStart(width - 1) }.joinToString("")
 
     private fun List<TrendPoint>.lastAtOrBefore(day: Long) = lastOrNull { it.epochDay <= day }?.value
     private fun List<TrendPoint>.between(a: Long, b: Long) = filter { it.epochDay in a..b }.map { it.value }

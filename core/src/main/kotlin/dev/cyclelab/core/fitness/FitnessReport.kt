@@ -33,7 +33,11 @@ data class PmcPoint(val epochDay: Long, val tss: Double, val ctl: Double, val at
 
 /** Critical-power fit (work = CP * t + W') over the rolling mean-max curve. */
 @Serializable
-data class CpEstimate(val epochDay: Long, val cp: Double?, val wPrimeJ: Double?, val r2: Double, val eftp: Double, val source: String)
+data class CpEstimate(
+    val epochDay: Long, val cp: Double?, val wPrimeJ: Double?, val r2: Double, val eftp: Double, val source: String,
+    /** Backed by genuine hard efforts in the window. Low-confidence values jump when you next ride hard. */
+    val confident: Boolean = false,
+)
 
 @Serializable
 data class RideRow(
