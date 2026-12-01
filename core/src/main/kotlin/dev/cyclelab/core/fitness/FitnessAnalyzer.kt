@@ -1,0 +1,394 @@
+package dev.cyclelab.core.fitness
+
+import dev.cyclelab.core.insights.InsightsAnalyzer
+import dev.cyclelab.core.metrics.AthleteThresholds
+import dev.cyclelab.core.metrics.RideMetrics
+import dev.cyclelab.core.metrics.ThresholdMetrics
+import dev.cyclelab.core.model.RideSummary
+import dev.cyclelab.core.util.Stats
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import kotlin.math.roundToInt
+
+/** A ride with its derived metrics and the day it happened on. */
+class DatedRide(val day: Long, val metrics: RideMetrics) {
+    val summary: RideSummary get() = metrics.summary
+}
+
+/**
+ * Cross-ride analysis: thresholds over time, training load, fitness trends,
+ * temperature and fatigue effects, and "what worked" insights.
+ */
+object FitnessAnalyzer {
+    private const val CP_MIN_DUR = 180
+    private const val CP_MAX_DUR = 1800
+    private const val EF_ROLLING_DAYS = 28
+    private const val RECENT_DAYS = 42
+
+    fun analyze(
+        summaries: List<RideSummary>,
+        settings: AthleteSettings = AthleteSettings(),
+        today: LocalDate? = null,
+    ): FitnessReport {
+        val zone = ZoneId.of(settings.zoneId)
+        val rides = summaries.distinctBy { it.id }.sortedBy { it.startEpochSec }
+        val days = rides.map { Instant.ofEpochSecond(it.startEpochSec).atZone(zone).toLocalDate().toEpochDay() }
+        val endDay = maxOf(today?.toEpochDay() ?: LocalDate.now(zone).toEpochDay(), days.lastOrNull() ?: 0L)
+        val window = settings.rollingWindowDays
+
+        // ---- Thresholds over time ------------------------------------------------------------
+        val rollingCurves = LinkedHashMap<Long, Map<Int, Int>>() // day -> rolling mean-max curve
+        val cpHistory = ArrayList<CpEstimate>()
+        for (d in days.distinct()) {
+            val inWindow = rides.indices.filter { days[it] in (d - window + 1)..d && rides[it].hasPower }
+            val curve = maxCurve(inWindow.map { rides[it].mmp })
+            rollingCurves[d] = curve
+            if (inWindow.size >= 3) fitCp(curve, d)?.let { cpHistory += it }
+        }
+
+        fun eftpAt(day: Long): CpEstimate? = cpHistory.lastOrNull { it.epochDay <= day } ?: cpHistory.firstOrNull()
+
+        val latestDeviceFtp = rides.lastOrNull { it.deviceFtp != null }?.deviceFtp?.toDouble()
+        val history = settings.ftpHistory.sortedBy { it.epochDay }
+        fun ftpAt(day: Long): Double = settings.ftpOverride
+            ?: (history.lastOrNull { it.epochDay <= day } ?: history.firstOrNull())?.ftp
+            ?: eftpAt(day)?.eftp ?: latestDeviceFtp ?: settings.fallbackFtp
+
+        val (maxHr, maxHrSource) = estimateMaxHr(rides, days, endDay, settings)
+        val (lthr, lthrSource) = estimateLthr(rides, days, endDay, settings)
+        val weight = settings.weightKg ?: rides.lastOrNull { it.deviceWeightKg != null }?.deviceWeightKg
+
+        // ---- Per-ride derived metrics ---------------------------------------------------------
+        val dated = rides.mapIndexed { i, s ->
+            val t = AthleteThresholds(ftp = ftpAt(days[i]), thresholdHr = lthr, maxHr = maxHr, weightKg = weight)
+            DatedRide(days[i], ThresholdMetrics.compute(s, t))
+        }
+
+        // ---- Training load (performance management chart) -------------------------------------
+        val pmc = performanceManagement(dated, endDay)
+        val ctlByDay = pmc.associate { it.epochDay to it.ctl }
+
+        // ---- Fitness markers --------------------------------------------------------------------
+        val best5 = rollingCurves.mapNotNull { (d, c) -> c[300]?.let { TrendPoint(d, it.toDouble()) } }
+        val vo2 = if (weight != null) best5.map { TrendPoint(it.epochDay, vo2MaxFromFiveMin(it.value, weight)) } else emptyList()
+        val deviceVo2 = dated.mapNotNull { r -> r.summary.deviceVo2Max?.let { TrendPoint(r.day, it) } }
+
+        val efPoints = dated.filter { isSteadyAerobic(it) }.map { TrendPoint(it.day, it.summary.efficiencyFactor!!) }
+        val efRolling = rollingMedian(efPoints, EF_ROLLING_DAYS, minPoints = 3, fromDay = days.firstOrNull() ?: endDay, toDay = endDay)
+
+        // ---- Temperature & fatigue --------------------------------------------------------------
+        val refPower = referencePower(dated)
+        val temperature = temperatureAnalysis(dated, refPower, ctlByDay)
+        val hrAtRef = if (refPower == null) emptyList() else dated.mapNotNull { r ->
+            val hr = hrAtReference(r, refPower) ?: return@mapNotNull null
+            val temp = r.summary.avgTempC
+            val corr = if (temperature.hrPerDegC != null && temp != null) temperature.hrPerDegC * (temp - 15.0) else 0.0
+            TrendPoint(r.day, hr - corr)
+        }
+        val fatigue = fatigueAnalysis(dated, rollingCurves, endDay)
+
+        // ---- Power curves ---------------------------------------------------------------------
+        fun curveBetween(from: Long, to: Long) = maxCurve(dated.filter { it.day in from..to }.map { it.summary.mmp })
+        val recent = curveBetween(endDay - RECENT_DAYS + 1, endDay)
+        val previous = curveBetween(endDay - 2 * RECENT_DAYS + 1, endDay - RECENT_DAYS)
+        val allTime = maxCurve(dated.map { it.summary.mmp })
+
+        val lastPmc = pmc.lastOrNull()
+        val latestCp = cpHistory.lastOrNull()
+        val currentFtp = ftpAt(endDay)
+        val current = CurrentThresholds(
+            ftp = currentFtp,
+            ftpSource = when {
+                settings.ftpOverride != null -> "Set manually"
+                history.isNotEmpty() -> "From your FTP history"
+                latestCp != null -> "Estimated: ${latestCp.source}, last ${window} days"
+                latestDeviceFtp != null -> "From Garmin device settings"
+                else -> "Default - add rides with power or set it manually"
+            },
+            thresholdHr = lthr,
+            thresholdHrSource = lthrSource,
+            maxHr = maxHr,
+            maxHrSource = maxHrSource,
+            weightKg = weight,
+            cp = latestCp?.cp,
+            wPrimeJ = latestCp?.wPrimeJ,
+            vo2MaxEstimate = vo2.lastOrNull()?.value,
+            deviceVo2Max = deviceVo2.lastOrNull()?.value,
+            ctl = lastPmc?.ctl,
+            atl = lastPmc?.atl,
+            tsb = lastPmc?.tsb,
+        )
+
+        // Heat lowers EF, so seasonal temperature swings would masquerade as fitness changes.
+        val efAdjusted = if (temperature.efPerDegC == null) efPoints else dated.filter { isSteadyAerobic(it) }.map { r ->
+            val t = r.summary.avgTempC
+            TrendPoint(r.day, r.summary.efficiencyFactor!! - if (t != null) temperature.efPerDegC * (t - 15.0) else 0.0)
+        }
+        val insights = InsightsAnalyzer.analyze(
+            rides = dated,
+            cpHistory = cpHistory,
+            efPoints = efAdjusted,
+            best5 = best5,
+            pmc = pmc,
+            endDay = endDay,
+        )
+
+        return FitnessReport(
+            generatedEpochSec = Instant.now().epochSecond,
+            current = current,
+            rides = dated.map { it.toRow() },
+            pmc = pmc,
+            cpHistory = cpHistory,
+            vo2MaxEstimate = vo2,
+            deviceVo2Max = deviceVo2,
+            best5MinRolling = best5,
+            efficiency = efPoints,
+            efficiencyRolling = efRolling,
+            referencePower = refPower,
+            hrAtReferencePower = hrAtRef,
+            weekly = weekly(dated),
+            powerCurveRecent = recent,
+            powerCurvePrevious = previous,
+            powerCurveAllTime = allTime,
+            temperature = temperature,
+            fatigue = fatigue,
+            insights = insights,
+        )
+    }
+
+    // ---------------------------------------------------------------------------------------------
+
+    fun maxCurve(curves: List<Map<Int, Int>>): Map<Int, Int> {
+        val out = sortedMapOf<Int, Int>()
+        for (c in curves) for ((d, w) in c) if (w > (out[d] ?: 0)) out[d] = w
+        return out
+    }
+
+    /**
+     * Two-parameter critical power from the work-time relationship over 3-30 min bests.
+     *
+     * The mean-max curve only touches your true limit at durations you actually rode all-out;
+     * in between it sags (e.g. your best 8 min may be part of a 10-min effort). So we fit the
+     * upper envelope: fit, drop points well below the model, refit. Falls back to 95% of
+     * best 20-min when no plausible fit exists.
+     */
+    fun fitCp(curve: Map<Int, Int>, day: Long): CpEstimate? {
+        var pts = curve.filterKeys { it in CP_MIN_DUR..CP_MAX_DUR }.toList()
+        repeat(6) {
+            if (pts.size < 3) return@repeat
+            val reg = Stats.ols(pts.map { doubleArrayOf(it.first.toDouble()) }, pts.map { (t, w) -> t.toDouble() * w })
+                ?: return@repeat
+            val wPrime = reg.coefficients[0]
+            val cp = reg.coefficients[1]
+            val keep = pts.filter { (t, w) -> w >= 0.98 * (cp + wPrime / t) }
+            if (keep.size == pts.size || keep.size < 3) {
+                if (cp in 50.0..600.0 && wPrime in 2000.0..60000.0 && reg.r2 > 0.95) {
+                    return CpEstimate(day, cp, wPrime, reg.r2, eftp = cp, source = "critical power fit")
+                }
+                return@repeat
+            }
+            pts = keep
+        }
+        val p20 = curve[1200] ?: return null
+        return CpEstimate(day, Double.NaN, Double.NaN, 0.0, eftp = 0.95 * p20, source = "95% of best 20 min")
+    }
+
+    /** Estimated VO2max (ml/kg/min) from best 5-min power: ACSM leg-cycling equation, 10.8*W/kg + 7. */
+    fun vo2MaxFromFiveMin(watts: Double, weightKg: Double): Double = 10.8 * watts / weightKg + 7.0
+
+    private fun estimateMaxHr(rides: List<RideSummary>, days: List<Long>, endDay: Long, s: AthleteSettings): Pair<Double?, String> {
+        s.maxHrOverride?.let { return it to "Set manually" }
+        val recent = rides.indices.filter { days[it] >= endDay - 365 }.mapNotNull { rides[it].maxHr }.sortedDescending()
+        if (recent.size >= 2) return recent[1].toDouble() to "Observed (2nd-highest ride max, last 12 months)"
+        rides.lastOrNull { it.deviceMaxHr != null }?.deviceMaxHr?.let { return it.toDouble() to "From Garmin device settings" }
+        return null to "Unknown"
+    }
+
+    private fun estimateLthr(rides: List<RideSummary>, days: List<Long>, endDay: Long, s: AthleteSettings): Pair<Double?, String> {
+        s.thresholdHrOverride?.let { return it to "Set manually" }
+        val candidates = rides.indices.filter { days[it] >= endDay - 90 && rides[it].hrAtBest20Min != null && rides[it].mmp[1200] != null }
+            .ifEmpty { rides.indices.filter { rides[it].hrAtBest20Min != null && rides[it].mmp[1200] != null } }
+        val best = candidates.maxByOrNull { rides[it].mmp[1200]!! }
+        if (best != null) return rides[best].hrAtBest20Min!! * 0.98 to "Estimated from HR in your best 20-min effort"
+        rides.lastOrNull { it.deviceThresholdHr != null }?.deviceThresholdHr?.let { return it.toDouble() to "From Garmin device settings" }
+        return null to "Unknown"
+    }
+
+    fun performanceManagement(rides: List<DatedRide>, endDay: Long): List<PmcPoint> {
+        if (rides.isEmpty()) return emptyList()
+        val tssByDay = rides.groupBy { it.day }.mapValues { (_, v) -> v.sumOf { it.metrics.tss } }
+        val out = ArrayList<PmcPoint>()
+        var ctl = 0.0; var atl = 0.0
+        for (d in rides.first().day..endDay) {
+            val tsb = ctl - atl // form uses yesterday's values
+            val tss = tssByDay[d] ?: 0.0
+            ctl += (tss - ctl) / 42.0
+            atl += (tss - atl) / 7.0
+            out += PmcPoint(d, tss, ctl, atl, tsb)
+        }
+        return out
+    }
+
+    /** Steady aerobic rides are the fair comparison set for efficiency factor. */
+    fun isSteadyAerobic(r: DatedRide): Boolean {
+        val m = r.metrics
+        val iF = m.intensityFactor ?: return false
+        return r.summary.efficiencyFactor != null && r.summary.movingSec >= 2400 &&
+            iF in 0.55..0.85 && (m.variabilityIndex ?: 9.0) < 1.15
+    }
+
+    fun rollingMedian(points: List<TrendPoint>, days: Int, minPoints: Int, fromDay: Long, toDay: Long): List<TrendPoint> {
+        if (points.isEmpty()) return emptyList()
+        val out = ArrayList<TrendPoint>()
+        for (d in fromDay..toDay) {
+            val win = points.filter { it.epochDay in (d - days + 1)..d }.map { it.value }
+            if (win.size >= minPoints) out += TrendPoint(d, Stats.median(win))
+        }
+        return out
+    }
+
+    private fun referencePower(rides: List<DatedRide>): Double? {
+        val ps = rides.mapNotNull { r -> r.summary.hrModel?.takeIf { it.bpmPerWatt != null }?.meanPower }
+        if (ps.size < 3) return null
+        return (Stats.median(ps) / 10.0).roundToInt() * 10.0
+    }
+
+    /** HR this ride's model predicts at [refPower] after 1 h, at the ride's own temperature. */
+    private fun hrAtReference(r: DatedRide, refPower: Double): Double? {
+        val m = r.summary.hrModel ?: return null
+        // Only trust physiologically plausible slopes, and don't extrapolate far from what was ridden.
+        if (m.bpmPerWatt == null || m.bpmPerWatt !in 0.1..1.0 || kotlin.math.abs(m.meanPower - refPower) > 60) return null
+        return m.predictHr(refPower, 1.0, r.summary.avgTempC)
+    }
+
+    private fun temperatureAnalysis(rides: List<DatedRide>, refPower: Double?, ctlByDay: Map<Long, Double>): TemperatureAnalysis {
+        val withTemp = rides.filter { it.summary.avgTempC != null }
+        val bins = listOf(
+            "< 5 °C" to (-99.0 to 5.0), "5–10 °C" to (5.0 to 10.0), "10–15 °C" to (10.0 to 15.0),
+            "15–20 °C" to (15.0 to 20.0), "20–25 °C" to (20.0 to 25.0), "25–30 °C" to (25.0 to 30.0), "≥ 30 °C" to (30.0 to 99.0),
+        ).map { (label, range) ->
+            val rs = withTemp.filter { it.summary.avgTempC!! >= range.first && it.summary.avgTempC!! < range.second }
+            TempBin(
+                label = label,
+                rides = rs.size,
+                meanEf = rs.filter { isSteadyAerobic(it) }.map { it.summary.efficiencyFactor!! }.meanOrNull(),
+                meanDecouplingPct = rs.mapNotNull { it.summary.decouplingPct }.meanOrNull(),
+                meanHrAtRefPower = refPower?.let { p -> rs.mapNotNull { hrAtReference(it, p) }.meanOrNull() },
+                meanDriftBpmPerHour = rs.mapNotNull { it.summary.hrModel?.bpmPerHour }.meanOrNull(),
+            )
+        }.filter { it.rides > 0 }
+
+        fun ctl(r: DatedRide) = ctlByDay[r.day] ?: 0.0
+        fun tempSpreadOk(rs: List<DatedRide>) = rs.size >= 10 && (Stats.stdDev(rs.map { it.summary.avgTempC!! }) >= 3.0)
+
+        val hrRides = if (refPower != null) withTemp.filter { hrAtReference(it, refPower) != null } else emptyList()
+        val hrReg = if (tempSpreadOk(hrRides)) Stats.ols(
+            hrRides.map { doubleArrayOf(it.summary.avgTempC!!, ctl(it)) },
+            hrRides.map { hrAtReference(it, refPower!!)!! },
+        ) else null
+
+        val efRides = withTemp.filter { isSteadyAerobic(it) }
+        val efReg = if (tempSpreadOk(efRides)) Stats.ols(
+            efRides.map { doubleArrayOf(it.summary.avgTempC!!, ctl(it)) },
+            efRides.map { it.summary.efficiencyFactor!! },
+        ) else null
+
+        val dcRides = withTemp.filter { it.summary.decouplingPct != null }
+        val dcReg = if (tempSpreadOk(dcRides)) Stats.ols(
+            dcRides.map { doubleArrayOf(it.summary.avgTempC!!, it.summary.movingSec / 3600.0) },
+            dcRides.map { it.summary.decouplingPct!! },
+        ) else null
+
+        val within = rides.mapNotNull { it.summary.hrModel?.bpmPerDegC }
+
+        return TemperatureAnalysis(
+            referencePower = refPower,
+            bins = bins,
+            hrPerDegC = hrReg?.coefficients?.get(1),
+            hrPerDegCStdErr = hrReg?.standardErrors?.get(1),
+            efPerDegC = efReg?.coefficients?.get(1),
+            decouplingPerDegC = dcReg?.coefficients?.get(1),
+            withinRideMedianBpmPerDegC = if (within.size >= 3) Stats.median(within) else null,
+            ridesUsed = hrRides.size,
+        )
+    }
+
+    private fun fatigueAnalysis(rides: List<DatedRide>, rollingCurves: Map<Long, Map<Int, Int>>, endDay: Long): FatigueAnalysis {
+        val long = rides.filter { it.summary.movingSec >= 5400 && it.summary.hrModel != null }
+        val drifts = long.map { it.summary.hrModel!!.bpmPerHour }
+        val fades = long.mapNotNull { it.summary.hrModel!!.powerFadeWattsPerHour }
+
+        val durBins = listOf("< 1.5 h" to (0.0 to 1.5), "1.5–2.5 h" to (1.5 to 2.5), "2.5–3.5 h" to (2.5 to 3.5), "≥ 3.5 h" to (3.5 to 99.0))
+            .map { (label, r) ->
+                val rs = rides.filter { (it.summary.movingSec / 3600.0).let { h -> h >= r.first && h < r.second } }
+                DurationBin(
+                    label, rs.size,
+                    rs.mapNotNull { it.summary.decouplingPct }.meanOrNull(),
+                    rs.mapNotNull { it.summary.hrModel?.bpmPerHour }.meanOrNull(),
+                )
+            }.filter { it.rides > 0 }
+
+        val recent = rides.filter { it.day > endDay - 90 }.ifEmpty { rides }
+        val pts = recent.flatMap { it.summary.durability }
+        val fresh = pts.filter { it.afterKj == 0 }.groupBy { it.durationSec }.mapValues { (_, v) -> v.maxOf { it.watts } }
+        val curve = pts.groupBy { it.afterKj to it.durationSec }.mapNotNull { (k, v) ->
+            val f = fresh[k.second] ?: return@mapNotNull null
+            val best = v.maxOf { it.watts }
+            DurabilityRow(k.first, k.second, best, 100.0 * best / f)
+        }.sortedWith(compareBy({ it.durationSec }, { it.afterKj }))
+
+        val durTrend = rides.mapNotNull { r ->
+            val after = r.summary.durability.firstOrNull { it.afterKj == 1500 && it.durationSec == 1200 } ?: return@mapNotNull null
+            val freshBest = rollingCurves[r.day]?.get(1200) ?: return@mapNotNull null
+            TrendPoint(r.day, 100.0 * after.watts / freshBest)
+        }
+
+        return FatigueAnalysis(
+            medianDriftBpmPerHour = if (drifts.size >= 3) Stats.median(drifts) else null,
+            medianPowerFadeWPerHour = if (fades.size >= 3) Stats.median(fades) else null,
+            driftTrend = long.map { TrendPoint(it.day, it.summary.hrModel!!.bpmPerHour) },
+            decouplingByDuration = durBins,
+            durabilityCurve = curve,
+            durabilityTrend = durTrend,
+        )
+    }
+
+    private fun weekly(rides: List<DatedRide>): List<WeekRow> =
+        rides.groupBy { r -> LocalDate.ofEpochDay(r.day).let { it.minusDays((it.dayOfWeek.value - 1).toLong()).toEpochDay() } }
+            .toSortedMap()
+            .map { (wk, rs) ->
+                WeekRow(
+                    weekStartEpochDay = wk,
+                    rides = rs.size,
+                    hours = rs.sumOf { it.summary.movingSec } / 3600.0,
+                    tss = rs.sumOf { it.metrics.tss },
+                    kj = rs.sumOf { it.summary.workKj ?: 0.0 },
+                    powerZoneHours = (0 until 7).map { z -> rs.sumOf { it.metrics.powerZoneSec[z] } / 3600.0 },
+                )
+            }
+
+    private fun DatedRide.toRow() = RideRow(
+        id = summary.id,
+        epochDay = day,
+        startEpochSec = summary.startEpochSec,
+        indoor = summary.indoor,
+        movingMin = summary.movingSec / 60.0,
+        distanceKm = summary.distanceKm,
+        tss = metrics.tss,
+        intensityFactor = metrics.intensityFactor,
+        normalizedPower = summary.normalizedPower,
+        avgPower = summary.avgPower,
+        avgHr = summary.avgHr,
+        efficiencyFactor = summary.efficiencyFactor,
+        decouplingPct = summary.decouplingPct,
+        workKj = summary.workKj,
+        avgTempC = summary.avgTempC,
+        driftBpmPerHour = summary.hrModel?.bpmPerHour,
+        ftpUsed = metrics.thresholds.ftp,
+        sessionType = metrics.sessionType,
+        powerZoneSec = metrics.powerZoneSec.toList(),
+    )
+
+    private fun List<Double>.meanOrNull(): Double? = if (isEmpty()) null else average()
+}

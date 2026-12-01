@@ -1,0 +1,225 @@
+package dev.cyclelab.core.fit
+
+import com.garmin.fit.Decode
+import com.garmin.fit.FitRuntimeException
+import com.garmin.fit.MaxMetDataMesg
+import com.garmin.fit.MesgBroadcaster
+import com.garmin.fit.RecordMesg
+import com.garmin.fit.SessionMesg
+import com.garmin.fit.Sport
+import com.garmin.fit.SubSport
+import com.garmin.fit.UserProfileMesg
+import com.garmin.fit.ZonesTargetMesg
+import dev.cyclelab.core.model.DeviceReportedProfile
+import dev.cyclelab.core.model.Ride
+import dev.cyclelab.core.model.RideStreams
+import java.io.BufferedInputStream
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.InputStream
+import java.time.Instant
+import java.util.zip.GZIPInputStream
+import java.util.zip.ZipInputStream
+
+sealed interface ParseResult {
+    data class Success(val ride: Ride) : ParseResult
+    /** Valid FIT, but not a cycling activity (run, monitoring file, settings file...). */
+    data class Skipped(val reason: String) : ParseResult
+    data class Failed(val reason: String) : ParseResult
+}
+
+/**
+ * Decodes Garmin FIT activity files using Garmin's official FIT SDK.
+ */
+object FitParser {
+    /** Gaps between records up to this long are filled (smart recording); longer gaps are pauses. */
+    const val MAX_FILL_GAP_SEC = 10
+
+    /** FIT epoch (1989-12-31T00:00:00Z) offset from the Unix epoch, in seconds. */
+    private const val FIT_EPOCH_OFFSET = 631065600L
+
+    private val CYCLING_SPORTS = setOf(Sport.CYCLING)
+    private val INDOOR_SUBSPORTS = setOf(SubSport.INDOOR_CYCLING, SubSport.VIRTUAL_ACTIVITY, SubSport.SPIN)
+
+    fun parse(file: File): ParseResult = file.inputStream().use { parse(it.readBytes()) }
+
+    /** Accepts raw FIT bytes, or gzip-compressed FIT (".fit.gz", as some services serve). */
+    fun parse(bytes: ByteArray): ParseResult {
+        val raw = if (bytes.size > 2 && bytes[0] == 0x1f.toByte() && bytes[1] == 0x8b.toByte()) {
+            GZIPInputStream(ByteArrayInputStream(bytes)).use { it.readBytes() }
+        } else bytes
+        return try {
+            decode(raw)
+        } catch (e: Exception) {
+            ParseResult.Failed(e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    private class Rec(
+        val t: Long, val power: Int?, val hr: Int?, val cad: Int?,
+        val speed: Float?, val alt: Float?, val temp: Float?,
+    )
+
+    private fun decode(bytes: ByteArray): ParseResult {
+        // isFileFit() consumes decoder state, so check with a throwaway instance.
+        if (!Decode().isFileFit(ByteArrayInputStream(bytes))) return ParseResult.Failed("Not a FIT file")
+        val decode = Decode()
+
+        val records = ArrayList<Rec>(8192)
+        var session: SessionMesg? = null
+        var profileWeight: Double? = null
+        var zonesFtp: Int? = null
+        var zonesMaxHr: Int? = null
+        var zonesLthr: Int? = null
+        var vo2: Double? = null
+
+        val b = MesgBroadcaster(decode)
+        b.addListener { m: RecordMesg ->
+            val ts = m.timestamp?.timestamp ?: return@addListener
+            records += Rec(
+                t = ts,
+                power = m.power,
+                hr = m.heartRate?.toInt(),
+                cad = m.cadence?.toInt(),
+                speed = m.enhancedSpeed ?: m.speed,
+                alt = m.enhancedAltitude ?: m.altitude,
+                temp = m.temperature?.toFloat(),
+            )
+        }
+        b.addListener { m: SessionMesg -> if (session == null) session = m }
+        b.addListener { m: UserProfileMesg -> m.weight?.let { if (it in 30f..200f) profileWeight = it.toDouble() } }
+        b.addListener { m: ZonesTargetMesg ->
+            zonesFtp = m.functionalThresholdPower ?: zonesFtp
+            zonesMaxHr = m.maxHeartRate?.toInt() ?: zonesMaxHr
+            zonesLthr = m.thresholdHeartRate?.toInt() ?: zonesLthr
+        }
+        b.addListener { m: MaxMetDataMesg ->
+            val v = m.vo2Max?.toDouble()
+            if (v != null && v in 20.0..95.0 && (m.sport == null || m.sport == Sport.CYCLING)) vo2 = v
+        }
+
+        try {
+            decode.read(BufferedInputStream(ByteArrayInputStream(bytes)), b, b)
+        } catch (e: FitRuntimeException) {
+            // Truncated / slightly corrupt files are common (battery died, etc.). Keep what decoded.
+            if (records.isEmpty()) return ParseResult.Failed("Corrupt FIT file: ${e.message}")
+        }
+
+        val s = session
+        val sport = s?.sport
+        if (s != null && sport != null && sport !in CYCLING_SPORTS) return ParseResult.Skipped("Sport is $sport")
+        if (records.size < 60) return ParseResult.Skipped("Too few data records (${records.size})")
+
+        records.sortBy { it.t }
+        val streams = resample(records)
+        if (streams.size < 60) return ParseResult.Skipped("Ride shorter than a minute")
+
+        val startFit = s?.startTime?.timestamp ?: records.first().t
+        val start = Instant.ofEpochSecond(startFit + FIT_EPOCH_OFFSET)
+        val subSport = s?.subSport
+        return ParseResult.Success(
+            Ride(
+                id = "ride-${start.epochSecond}",
+                startTime = start,
+                sport = (sport ?: Sport.CYCLING).name,
+                subSport = (subSport ?: SubSport.GENERIC).name,
+                indoor = subSport in INDOOR_SUBSPORTS,
+                streams = streams,
+                totalDistanceM = s?.totalDistance?.toDouble(),
+                totalAscentM = s?.totalAscent?.toDouble(),
+                totalElapsedSec = (records.last().t - records.first().t).toInt(),
+                device = DeviceReportedProfile(
+                    weightKg = profileWeight,
+                    ftp = zonesFtp ?: s?.thresholdPower,
+                    maxHr = zonesMaxHr,
+                    thresholdHr = zonesLthr,
+                    vo2Max = vo2,
+                ),
+            )
+        )
+    }
+
+    /** Resample to 1 Hz: hold values across short gaps (smart recording), drop long gaps (pauses). */
+    private fun resample(recs: List<Rec>): RideStreams {
+        val t0 = recs.first().t
+        val n = run {
+            var c = 1
+            for (i in 1 until recs.size) {
+                val gap = (recs[i].t - recs[i - 1].t).toInt()
+                c += if (gap in 1..MAX_FILL_GAP_SEC) gap else if (gap <= 0) 0 else 1
+            }
+            c
+        }
+        val elapsed = IntArray(n)
+        val power = IntArray(n); val hr = IntArray(n); val cad = IntArray(n)
+        val speed = FloatArray(n) { Float.NaN }; val alt = FloatArray(n) { Float.NaN }; val temp = FloatArray(n) { Float.NaN }
+        var anyP = false; var anyHr = false; var anyCad = false; var anySpd = false; var anyAlt = false; var anyTemp = false
+
+        // Carry last-seen values; FIT records frequently omit fields that didn't change.
+        var lp = 0; var lh = 0; var lc = 0; var ls = Float.NaN; var la = Float.NaN; var lt = Float.NaN
+        var idx = 0
+        fun emit(r: Rec, elapsedOff: Int) {
+            elapsed[idx] = elapsedOff
+            power[idx] = lp; hr[idx] = lh; cad[idx] = lc; speed[idx] = ls; alt[idx] = la; temp[idx] = lt
+            idx++
+        }
+        for (i in recs.indices) {
+            val r = recs[i]
+            if (i > 0) {
+                val gap = (r.t - recs[i - 1].t).toInt()
+                if (gap <= 0) {
+                    // duplicate timestamp: update the last sample in place
+                    idx--
+                } else if (gap in 2..MAX_FILL_GAP_SEC) {
+                    // fill the missing seconds holding the previous values
+                    for (k in 1 until gap) emit(r, (recs[i - 1].t - t0).toInt() + k)
+                }
+                // gap > MAX_FILL_GAP_SEC: pause - emit nothing for the gap
+            }
+            r.power?.let { if (it in 0..2500) { lp = it; if (it > 0) anyP = true } }
+            r.hr?.let { if (it in 30..230) { lh = it; anyHr = true } }
+            r.cad?.let { if (it in 0..220) { lc = it; if (it > 0) anyCad = true } }
+            r.speed?.let { if (it in 0f..40f) { ls = it; anySpd = true } }
+            r.alt?.let { if (it in -500f..9000f) { la = it; anyAlt = true } }
+            r.temp?.let { if (it in -40f..60f) { lt = it; anyTemp = true } }
+            emit(r, (r.t - t0).toInt())
+        }
+        val size = idx
+        return RideStreams(
+            elapsedSec = elapsed.copyOf(size),
+            power = if (anyP) power.copyOf(size) else null,
+            heartRate = if (anyHr) hr.copyOf(size) else null,
+            cadence = if (anyCad) cad.copyOf(size) else null,
+            speed = if (anySpd) speed.copyOf(size) else null,
+            altitude = if (anyAlt) alt.copyOf(size) else null,
+            temperature = if (anyTemp) temp.copyOf(size) else null,
+        )
+    }
+
+    /**
+     * Walks a Garmin Connect bulk export (or any folder / zip) and yields every FIT payload found,
+     * including FIT files nested inside zip archives (the export wraps uploads in zips).
+     */
+    fun findFitPayloads(root: File, onPayload: (name: String, bytes: ByteArray) -> Unit) {
+        root.walkTopDown().filter { it.isFile }.forEach { f ->
+            val name = f.name.lowercase()
+            when {
+                name.endsWith(".fit") || name.endsWith(".fit.gz") -> onPayload(f.path, f.readBytes())
+                name.endsWith(".zip") -> f.inputStream().use { scanZip(it, f.path, onPayload) }
+            }
+        }
+    }
+
+    fun scanZip(input: InputStream, label: String, onPayload: (name: String, bytes: ByteArray) -> Unit) {
+        val zip = ZipInputStream(BufferedInputStream(input))
+        while (true) {
+            val e = zip.nextEntry ?: break
+            if (e.isDirectory) continue
+            val name = e.name.lowercase()
+            when {
+                name.endsWith(".fit") || name.endsWith(".fit.gz") -> onPayload("$label!${e.name}", zip.readBytes())
+                name.endsWith(".zip") -> scanZip(ByteArrayInputStream(zip.readBytes()), "$label!${e.name}", onPayload)
+            }
+        }
+    }
+}

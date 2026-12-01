@@ -1,0 +1,292 @@
+package dev.cyclelab.core.insights
+
+import dev.cyclelab.core.fitness.CpEstimate
+import dev.cyclelab.core.fitness.DatedRide
+import dev.cyclelab.core.fitness.PmcPoint
+import dev.cyclelab.core.fitness.TrendPoint
+import dev.cyclelab.core.metrics.SessionType
+import dev.cyclelab.core.util.Stats
+import kotlinx.serialization.Serializable
+import java.time.LocalDate
+import kotlin.math.abs
+
+@Serializable
+data class FeatureCorrelation(
+    val feature: String,
+    /** Spearman rank correlation between the feature (training in the block) and the marker change. */
+    val spearman: Double,
+    val windows: Int,
+    /** Mean marker change (%) in blocks where this feature was in its top / bottom third. */
+    val responseTopThirdPct: Double,
+    val responseBottomThirdPct: Double,
+)
+
+@Serializable
+data class FeatureEffect(val feature: String, val standardizedBeta: Double)
+
+@Serializable
+data class SessionTypeResponse(
+    val type: SessionType,
+    val sessions: Int,
+    /** Mean marker change (%) over the horizon after sessions of this type. */
+    val meanResponsePct: Double,
+    /** ...relative to the average change over any horizon-length period. */
+    val liftPct: Double,
+)
+
+@Serializable
+data class BlockSession(val rideId: String, val epochDay: Long, val type: SessionType, val tss: Double)
+
+@Serializable
+data class TrainingBlock(
+    val startDay: Long,
+    val endDay: Long,
+    val responsePct: Double,
+    val rides: Int,
+    val hours: Double,
+    val tss: Double,
+    val startCtl: Double,
+    val powerZoneHours: List<Double>,
+    val sessionCounts: Map<SessionType, Int>,
+    val keySessions: List<BlockSession>,
+)
+
+@Serializable
+data class MarkerInsight(
+    val marker: String,
+    val description: String,
+    val unit: String,
+    val horizonDays: Int,
+    val windows: Int,
+    val baselineResponsePct: Double?,
+    val correlations: List<FeatureCorrelation>,
+    val multivariate: List<FeatureEffect>,
+    val sessionTypes: List<SessionTypeResponse>,
+    val bestBlocks: List<TrainingBlock>,
+    val worstBlocks: List<TrainingBlock>,
+)
+
+@Serializable
+data class InsightsReport(
+    val markers: List<MarkerInsight>,
+    val headlines: List<String>,
+    val caveats: List<String>,
+)
+
+/**
+ * "What worked": relates the training you did in each N-week block to how your fitness
+ * markers changed across that block, and how markers moved after each kind of session.
+ *
+ * This is observational - it finds associations in your own history, not causes.
+ */
+object InsightsAnalyzer {
+    const val HORIZON_DAYS = 28
+    private const val STEP_DAYS = 7
+    private const val MIN_WINDOWS = 8
+    private const val BURN_IN_DAYS = 42
+
+    private class Marker(val name: String, val description: String, val unit: String, val byDay: Map<Long, Double>)
+
+    fun analyze(
+        rides: List<DatedRide>,
+        cpHistory: List<CpEstimate>,
+        efPoints: List<TrendPoint>,
+        best5: List<TrendPoint>,
+        pmc: List<PmcPoint>,
+        endDay: Long,
+    ): InsightsReport {
+        if (rides.isEmpty() || rides.last().day - rides.first().day < BURN_IN_DAYS + HORIZON_DAYS) {
+            return InsightsReport(emptyList(), emptyList(), listOf("Not enough history yet - you need roughly 3+ months of rides with power and HR for meaningful results."))
+        }
+        // Rolling-best markers are meaningless until the look-back window has filled with rides.
+        val firstDay = rides.first().day + BURN_IN_DAYS
+        val ctl = pmc.associate { it.epochDay to it.ctl }
+
+        val markers = listOf(
+            Marker("eFTP", "Estimated FTP (critical power from your rolling best efforts)", "W",
+                stepSeries(cpHistory.map { TrendPoint(it.epochDay, it.eftp) }, firstDay, endDay)),
+            Marker("Aerobic efficiency", "Efficiency factor (NP ÷ HR) on steady rides, temperature-adjusted, 28-day median", "W/bpm",
+                rollingMedianSeries(efPoints, 28, 3, firstDay, endDay)),
+            Marker("5-min power", "Best 5-min power in the rolling window (VO2max proxy)", "W",
+                stepSeries(best5, firstDay, endDay)),
+        )
+
+        val results = markers.map { analyzeMarker(it, rides, ctl, firstDay, endDay) }
+        val caveats = buildList {
+            add("These are correlations in your own history, not proof of cause. Blocks overlap (weekly steps, 4-week horizon), so the number of truly independent observations is roughly a quarter of the window count.")
+            add("Best-effort markers (eFTP, 5-min power) only move when you actually ride hard, so blocks containing hard efforts can look better partly because they reveal fitness rather than build it.")
+            add("Aerobic efficiency is affected by heat, hydration, fatigue and indoor vs outdoor riding - see the temperature analysis.")
+            if (results.all { it.windows < MIN_WINDOWS }) add("Not enough history yet - you need roughly 3+ months of rides with power and HR for meaningful results.")
+        }
+        return InsightsReport(results, headlines(results), caveats)
+    }
+
+    private fun analyzeMarker(m: Marker, rides: List<DatedRide>, ctl: Map<Long, Double>, firstDay: Long, endDay: Long): MarkerInsight {
+        val h = HORIZON_DAYS
+        fun response(d: Long): Double? {
+            val a = m.byDay[d] ?: return null
+            val b = m.byDay[d + h] ?: return null
+            if (a <= 0) return null
+            return (b - a) / a * 100.0
+        }
+
+        // --- Block features ------------------------------------------------------------------
+        data class Window(val start: Long, val response: Double, val features: Map<String, Double>, val block: TrainingBlock)
+        val windows = ArrayList<Window>()
+        var d = firstDay
+        while (d + h <= endDay) {
+            val resp = response(d)
+            if (resp != null) {
+                val rs = rides.filter { it.day >= d && it.day < d + h }
+                val zoneH = (0 until 7).map { z -> rs.sumOf { it.metrics.powerZoneSec[z] } / 3600.0 }
+                val totalH = rs.sumOf { it.summary.movingSec } / 3600.0
+                val counts = rs.groupingBy { it.metrics.sessionType }.eachCount()
+                val features = linkedMapOf(
+                    "Total hours" to totalH,
+                    "Total TSS" to rs.sumOf { it.metrics.tss },
+                    "Rides" to rs.size.toDouble(),
+                    "Z1–2 hours (endurance)" to zoneH[0] + zoneH[1],
+                    "Z3 hours (tempo)" to zoneH[2],
+                    "Z4 hours (threshold)" to zoneH[3],
+                    "Z5+ hours (VO2max and above)" to zoneH[4] + zoneH[5] + zoneH[6],
+                    "% time at/above threshold" to if (totalH > 0) (zoneH[3] + zoneH[4] + zoneH[5] + zoneH[6]) / totalH * 100 else 0.0,
+                    "Long rides (3 h+)" to rs.count { it.summary.movingSec >= 3 * 3600 }.toDouble(),
+                    "Interval sessions" to rs.count { it.metrics.sessionType in INTERVAL_TYPES }.toDouble(),
+                    "Starting CTL (fitness)" to (ctl[d] ?: 0.0),
+                    "CTL ramp over block" to ((ctl[d + h] ?: 0.0) - (ctl[d] ?: 0.0)),
+                )
+                for (t in SessionType.entries) if (rides.any { it.metrics.sessionType == t }) features["${t.label} sessions"] = (counts[t] ?: 0).toDouble()
+
+                val block = TrainingBlock(
+                    startDay = d, endDay = d + h - 1, responsePct = resp, rides = rs.size, hours = totalH,
+                    tss = rs.sumOf { it.metrics.tss }, startCtl = ctl[d] ?: 0.0, powerZoneHours = zoneH,
+                    sessionCounts = counts,
+                    keySessions = rs.sortedByDescending { it.metrics.tss }.take(5)
+                        .map { BlockSession(it.summary.id, it.day, it.metrics.sessionType, it.metrics.tss) },
+                )
+                windows += Window(d, resp, features, block)
+            }
+            d += STEP_DAYS
+        }
+
+        // --- Per-session-type response ---------------------------------------------------------
+        val allDailyResponses = (firstDay..endDay - h).mapNotNull { response(it) }
+        val baseline = allDailyResponses.takeIf { it.size >= 7 }?.average()
+        val sessionTypes = if (baseline == null) emptyList() else rides
+            .mapNotNull { r -> response(r.day)?.let { r.metrics.sessionType to it } }
+            .groupBy({ it.first }, { it.second })
+            .filter { it.value.size >= 3 }
+            .map { (t, v) -> SessionTypeResponse(t, v.size, v.average(), v.average() - baseline) }
+            .sortedByDescending { it.liftPct }
+
+        if (windows.size < MIN_WINDOWS) {
+            return MarkerInsight(m.name, m.description, m.unit, h, windows.size, baseline, emptyList(), emptyList(), sessionTypes, emptyList(), emptyList())
+        }
+
+        // --- Correlations ------------------------------------------------------------------------
+        val y = windows.map { it.response }
+        val featureNames = windows.first().features.keys
+        val correlations = featureNames.mapNotNull { f ->
+            val x = windows.map { it.features[f] ?: 0.0 }
+            if (x.distinct().size < 3) return@mapNotNull null
+            val rho = Stats.spearman(x, y).takeIf { !it.isNaN() } ?: return@mapNotNull null
+            val order = windows.indices.sortedBy { x[it] }
+            val third = (order.size / 3).coerceAtLeast(1)
+            FeatureCorrelation(
+                feature = f, spearman = rho, windows = windows.size,
+                responseTopThirdPct = order.takeLast(third).map { y[it] }.average(),
+                responseBottomThirdPct = order.take(third).map { y[it] }.average(),
+            )
+        }.sortedByDescending { abs(it.spearman) }
+
+        // --- Multivariate (ridge on standardised features) ---------------------------------------
+        val mvFeatures = listOf(
+            "Z1–2 hours (endurance)", "Z3 hours (tempo)", "Z4 hours (threshold)",
+            "Z5+ hours (VO2max and above)", "Long rides (3 h+)", "Starting CTL (fitness)",
+        )
+        val multivariate = run {
+            val cols = mvFeatures.map { f -> windows.map { it.features[f] ?: 0.0 } }
+            val means = cols.map { it.average() }
+            val sds = cols.map { Stats.stdDev(it) }
+            if (sds.any { it.isNaN() || it == 0.0 }) return@run emptyList()
+            val ySd = Stats.stdDev(y).takeIf { it > 0 } ?: return@run emptyList()
+            val yMean = y.average()
+            val rows = windows.indices.map { i -> DoubleArray(cols.size) { c -> (cols[c][i] - means[c]) / sds[c] } }
+            val reg = Stats.ols(rows, y.map { (it - yMean) / ySd }, ridge = windows.size * 0.1) ?: return@run emptyList()
+            mvFeatures.mapIndexed { i, f -> FeatureEffect(f, reg.coefficients[i + 1]) }.sortedByDescending { abs(it.standardizedBeta) }
+        }
+
+        // Non-overlapping best/worst blocks.
+        fun pick(sorted: List<Window>): List<TrainingBlock> {
+            val chosen = ArrayList<Window>()
+            for (w in sorted) {
+                if (chosen.none { abs(it.start - w.start) < h }) chosen += w
+                if (chosen.size == 3) break
+            }
+            return chosen.map { it.block }
+        }
+
+        return MarkerInsight(
+            marker = m.name, description = m.description, unit = m.unit, horizonDays = h, windows = windows.size,
+            baselineResponsePct = baseline,
+            correlations = correlations,
+            multivariate = multivariate,
+            sessionTypes = sessionTypes,
+            bestBlocks = pick(windows.sortedByDescending { it.response }),
+            worstBlocks = pick(windows.sortedBy { it.response }),
+        )
+    }
+
+    private val INTERVAL_TYPES = setOf(SessionType.SWEET_SPOT, SessionType.THRESHOLD, SessionType.VO2MAX, SessionType.ANAEROBIC)
+
+    private fun headlines(markers: List<MarkerInsight>): List<String> = buildList {
+        for (m in markers) {
+            if (m.windows < MIN_WINDOWS) continue
+            // Skip features that just restate the marker or are dominated by the fitness baseline.
+            val top = m.correlations.firstOrNull { abs(it.spearman) >= 0.3 && !it.feature.startsWith("Starting CTL") }
+            if (top != null) {
+                val dir = if (top.spearman > 0) "bigger" else "smaller"
+                add(
+                    "${m.marker}: 4-week blocks with more ${lowerFirst(top.feature)} were followed by $dir gains " +
+                        "(ρ = ${"%.2f".format(top.spearman)}; top third ${signed(top.responseTopThirdPct)} vs bottom third ${signed(top.responseBottomThirdPct)})."
+                )
+            }
+            m.sessionTypes.firstOrNull { it.liftPct > 0 && it.sessions >= 5 }?.let {
+                add("${m.marker}: in the 4 weeks after ${it.type.label.lowercase()} sessions it changed ${signed(it.meanResponsePct)}, ${signed(it.liftPct)} vs your typical 4-week change (${it.sessions} sessions).")
+            }
+            m.bestBlocks.firstOrNull()?.let { b ->
+                val start = LocalDate.ofEpochDay(b.startDay)
+                val mix = b.sessionCounts.entries.sortedByDescending { it.value }.take(3).joinToString { "${it.value}× ${it.key.label.lowercase()}" }
+                add("${m.marker}: your best block started $start (${signed(b.responsePct)}): ${"%.1f".format(b.hours)} h, ${b.tss.toInt()} TSS, $mix.")
+            }
+        }
+    }
+
+    /** "Total hours" -> "total hours", but keep "Z3 hours" as is. */
+    private fun lowerFirst(s: String) = if (s.length > 1 && s[1].isLowerCase()) s.replaceFirstChar { it.lowercase() } else s
+
+    private fun signed(pct: Double) = (if (pct >= 0) "+" else "") + "%.1f%%".format(pct)
+
+    /** Carry the last known value forward each day. */
+    private fun stepSeries(points: List<TrendPoint>, from: Long, to: Long): Map<Long, Double> {
+        if (points.isEmpty()) return emptyMap()
+        val sorted = points.sortedBy { it.epochDay }
+        val out = HashMap<Long, Double>()
+        var i = 0
+        var cur: Double? = null
+        for (d in from..to) {
+            while (i < sorted.size && sorted[i].epochDay <= d) { cur = sorted[i].value; i++ }
+            cur?.let { out[d] = it }
+        }
+        return out
+    }
+
+    private fun rollingMedianSeries(points: List<TrendPoint>, days: Int, minPoints: Int, from: Long, to: Long): Map<Long, Double> {
+        val out = HashMap<Long, Double>()
+        for (d in from..to) {
+            val w = points.filter { it.epochDay in (d - days + 1)..d }.map { it.value }
+            if (w.size >= minPoints) out[d] = Stats.median(w)
+        }
+        return out
+    }
+}
