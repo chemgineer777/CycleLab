@@ -32,9 +32,18 @@ object FitnessAnalyzer {
 
     fun analyze(
         summaries: List<RideSummary>,
-        settings: AthleteSettings = AthleteSettings(),
+        rawSettings: AthleteSettings = AthleteSettings(),
         today: LocalDate? = null,
     ): FitnessReport {
+        // Ignore impossible user values (0 W FTP, 0 kg) rather than letting them produce NaN/Infinity.
+        val settings = rawSettings.copy(
+            ftpOverride = rawSettings.ftpOverride?.takeIf { it in 30.0..1000.0 },
+            weightKg = rawSettings.weightKg?.takeIf { it in 20.0..250.0 },
+            maxHrOverride = rawSettings.maxHrOverride?.takeIf { it in 80.0..250.0 },
+            thresholdHrOverride = rawSettings.thresholdHrOverride?.takeIf { it in 60.0..240.0 },
+            ftpHistory = rawSettings.ftpHistory.filter { it.ftp in 30.0..1000.0 },
+            rollingWindowDays = rawSettings.rollingWindowDays.coerceIn(7, 730),
+        )
         val zone = ZoneId.of(settings.zoneId)
         val rides = dedupeOverlapping(summaries.distinctBy { it.id }).sortedBy { it.startEpochSec }
         // A ride belongs to the local day it was ridden on (device-recorded offset), so travelling -

@@ -53,7 +53,7 @@ fun StatTile(label: String, value: String, modifier: Modifier = Modifier, sub: S
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
     ) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-            Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(value, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
             if (sub != null) Text(sub, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
         }
@@ -105,7 +105,8 @@ fun TableRow(cells: List<String>, header: Boolean = false) {
                 Modifier.weight(if (i == 0) 1.4f else 1f),
                 style = if (header) MaterialTheme.typography.labelSmall else MaterialTheme.typography.bodySmall,
                 color = if (header) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
+                // Wrap rather than clip (large font sizes, long feature names); ellipsize only beyond 3 lines.
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
             )
         }

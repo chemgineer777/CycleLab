@@ -80,7 +80,9 @@ class MainActivity : ComponentActivity() {
     /** FIT/zip files shared or opened from another app (Files, Drive, email...). */
     private fun handleIncoming(intent: Intent?) {
         intent ?: return
-        val uris: List<Uri> = when (intent.action) {
+        // Reopening from Recents replays the original launch intent: that share was already handled.
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        val uris: List<Uri?> = when (intent.action) {
             Intent.ACTION_VIEW -> listOfNotNull(intent.data)
             Intent.ACTION_SEND -> listOfNotNull(intent.parcelable(Intent.EXTRA_STREAM))
             Intent.ACTION_SEND_MULTIPLE -> intent.parcelableList(Intent.EXTRA_STREAM)
@@ -94,7 +96,7 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 33) getParcelableExtra(key, Uri::class.java) else getParcelableExtra(key)
 
     @Suppress("DEPRECATION")
-    private fun Intent.parcelableList(key: String): List<Uri> =
+    private fun Intent.parcelableList(key: String): List<Uri?> =
         (if (Build.VERSION.SDK_INT >= 33) getParcelableArrayListExtra(key, Uri::class.java) else getParcelableArrayListExtra(key)).orEmpty()
 }
 
@@ -115,6 +117,7 @@ private fun CycleLabUi(vm: AppViewModel) {
     val message by vm.message.collectAsStateWithLifecycle()
     val loaded by vm.loaded.collectAsStateWithLifecycle()
     val syncProgress by vm.syncProgress.collectAsStateWithLifecycle()
+    val syncRunning by vm.syncRunning.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
     val backStack by nav.currentBackStackEntryAsState()
@@ -126,7 +129,8 @@ private fun CycleLabUi(vm: AppViewModel) {
     val openPicker = { picker.launch(arrayOf("*/*")) } // FIT files have no reliable MIME type
 
     LaunchedEffect(message) {
-        message?.let { snackbar.showSnackbar(it); vm.messageShown() }
+        // Mark it shown as soon as it's displayed, so leaving mid-snackbar doesn't replay it later.
+        message?.let { vm.messageShown(); snackbar.showSnackbar(it) }
     }
 
     Scaffold(
@@ -150,7 +154,8 @@ private fun CycleLabUi(vm: AppViewModel) {
             NavigationBar {
                 Tab.entries.forEach { tab ->
                     NavigationBarItem(
-                        selected = route == tab.route,
+                        // A ride's detail page belongs to the Rides tab.
+                        selected = route == tab.route || (tab == Tab.Rides && route?.startsWith("ride/") == true),
                         onClick = {
                             nav.navigate(tab.route) {
                                 popUpTo(nav.graph.findStartDestination().id) { saveState = true }
@@ -169,12 +174,12 @@ private fun CycleLabUi(vm: AppViewModel) {
     ) { padding ->
         NavHost(nav, startDestination = Tab.Trends.route, modifier = Modifier.padding(padding).fillMaxSize()) {
             composable(Tab.Trends.route) {
-                Refreshable(syncProgress != null, vm::syncNow) {
+                Refreshable(syncRunning, vm::syncNow) {
                     TrendsScreen(analysis.report, loading = !loaded || analysis.computing, onImport = openPicker, onDemo = vm::loadDemoData)
                 }
             }
             composable(Tab.Rides.route) {
-                Refreshable(syncProgress != null, vm::syncNow) { RidesScreen(analysis.report) { id -> nav.navigate("ride/$id") } }
+                Refreshable(syncRunning, vm::syncNow) { RidesScreen(analysis.report) { id -> nav.navigate("ride/$id") } }
             }
             composable(Tab.Insights.route) { InsightsScreen(analysis.report) }
             composable(Tab.Settings.route) {

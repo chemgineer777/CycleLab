@@ -90,10 +90,10 @@ desktop/web version).
 Requirements: JDK 17+ and the Android SDK (Android Studio installs it).
 
 ```bash
-./gradlew :core:test                 # 102 engine tests: known-truth physiology, FIT edge cases, sync vs a fake server
+./gradlew :core:test                 # 131 engine tests: known-truth physiology, FIT edge cases, scale, sync vs a fake server
 ./gradlew :app:assembleDebug         # app/build/outputs/apk/debug/app-debug.apk
 ./gradlew :app:assembleRelease       # minified, signed with the debug key for sideloading
-./gradlew :app:testDebugUnitTest     # 100 UI tests; renders every screen to app/build/screenshots
+./gradlew :app:testDebugUnitTest     # 164 app tests: screens, user flows, sync worker + storage integration
 tools/fake-icu/e2e.sh                # CLI sync end-to-end against a fake intervals.icu server
 ```
 

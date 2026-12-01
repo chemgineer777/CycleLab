@@ -24,6 +24,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
@@ -51,16 +54,25 @@ fun SettingsScreen(
     onDeleteAll: () -> Unit,
 ) {
     val a = settings.athlete
-    var weight by remember(a) { mutableStateOf(a.weightKg?.let { Fmt.f1(it) }.orEmpty()) }
-    var ftp by remember(a) { mutableStateOf(a.ftpOverride?.let { Fmt.f0(it) }.orEmpty()) }
-    var lthr by remember(a) { mutableStateOf(a.thresholdHrOverride?.let { Fmt.f0(it) }.orEmpty()) }
-    var maxHr by remember(a) { mutableStateOf(a.maxHrOverride?.let { Fmt.f0(it) }.orEmpty()) }
-    var window by remember(a) { mutableStateOf(a.rollingWindowDays.toString()) }
-    var icuId by remember(settings) { mutableStateOf(settings.intervalsAthleteId) }
-    var icuKey by remember(settings) { mutableStateOf(settings.intervalsApiKey) }
-    var historyFrom by remember(settings) { mutableStateOf(settings.historyFrom) }
-    var autoSync by remember(settings) { mutableStateOf(settings.autoSync) }
-    var confirmDelete by remember { mutableStateOf(false) }
+    // Typed text survives rotation (rememberSaveable) and is only reset when *that section's*
+    // saved values change - saving one section never wipes unsaved input in the other.
+    var weight by rememberSaveable(a.weightKg) { mutableStateOf(fieldText(a.weightKg)) }
+    var ftp by rememberSaveable(a.ftpOverride) { mutableStateOf(fieldText(a.ftpOverride)) }
+    var lthr by rememberSaveable(a.thresholdHrOverride) { mutableStateOf(fieldText(a.thresholdHrOverride)) }
+    var maxHr by rememberSaveable(a.maxHrOverride) { mutableStateOf(fieldText(a.maxHrOverride)) }
+    var window by rememberSaveable(a.rollingWindowDays) { mutableStateOf(a.rollingWindowDays.toString()) }
+    var athleteErrors by rememberSaveable { mutableStateOf(mapOf<String, String>()) }
+    val syncKey = listOf(settings.intervalsAthleteId, settings.intervalsApiKey, settings.historyFrom, settings.autoSync.toString())
+    var icuId by rememberSaveable(syncKey) { mutableStateOf(settings.intervalsAthleteId) }
+    var icuKey by rememberSaveable(syncKey) { mutableStateOf(settings.intervalsApiKey) }
+    var historyFrom by rememberSaveable(syncKey) { mutableStateOf(settings.historyFrom) }
+    var autoSync by rememberSaveable(syncKey) { mutableStateOf(settings.autoSync) }
+    var historyError by rememberSaveable { mutableStateOf<String?>(null) }
+    var confirmDelete by rememberSaveable { mutableStateOf(false) }
+    fun saveSync(syncAfter: Boolean) {
+        historyError = validateDate(historyFrom)
+        if (historyError == null) onSaveSync(icuId, icuKey, historyFrom, autoSync, syncAfter)
+    }
     val c = report?.current
 
     Column(
@@ -80,20 +92,29 @@ fun SettingsScreen(
         }
 
         SectionCard("Athlete", subtitle = "Leave blank to estimate from your rides") {
-            NumberField("Weight (kg)", weight) { weight = it }
-            NumberField("FTP (W)", ftp, c?.let { "Estimated: ${Fmt.f0(it.ftp)} W – ${it.ftpSource}" }) { ftp = it }
-            NumberField("Threshold HR (bpm)", lthr, c?.thresholdHr?.let { "Estimated: ${Fmt.f0(it)} – ${c.thresholdHrSource}" }) { lthr = it }
-            NumberField("Max HR (bpm)", maxHr, c?.maxHr?.let { "Estimated: ${Fmt.f0(it)} – ${c.maxHrSource}" }) { maxHr = it }
-            NumberField("eFTP look-back window (days)", window) { window = it }
+            NumberField("Weight (kg)", weight, null, athleteErrors["weight"]) { weight = it }
+            NumberField("FTP (W)", ftp, c?.let { "Estimated: ${Fmt.f0(it.ftp)} W – ${it.ftpSource}" }, athleteErrors["ftp"]) { ftp = it }
+            NumberField("Threshold HR (bpm)", lthr, c?.thresholdHr?.let { "Estimated: ${Fmt.f0(it)} – ${c.thresholdHrSource}" }, athleteErrors["lthr"]) { lthr = it }
+            NumberField("Max HR (bpm)", maxHr, c?.maxHr?.let { "Estimated: ${Fmt.f0(it)} – ${c.maxHrSource}" }, athleteErrors["maxHr"]) { maxHr = it }
+            NumberField("eFTP look-back window (days)", window, null, athleteErrors["window"]) { window = it }
             Spacer(Modifier.height(8.dp))
             Button(onClick = {
-                onSaveAthlete {
+                // Validate everything first: a typo must never silently clear or corrupt a value.
+                val parsed = mapOf(
+                    "weight" to parseField(weight, 30.0..200.0, "kg"),
+                    "ftp" to parseField(ftp, 50.0..600.0, "W"),
+                    "lthr" to parseField(lthr, 80.0..220.0, "bpm"),
+                    "maxHr" to parseField(maxHr, 100.0..230.0, "bpm"),
+                    "window" to parseField(window, 14.0..365.0, "days", allowBlank = false),
+                )
+                athleteErrors = parsed.mapNotNull { (k, v) -> v.error?.let { k to it } }.toMap()
+                if (athleteErrors.isEmpty()) onSaveAthlete {
                     it.copy(
-                        weightKg = weight.toDoubleOrNull(),
-                        ftpOverride = ftp.toDoubleOrNull(),
-                        thresholdHrOverride = lthr.toDoubleOrNull(),
-                        maxHrOverride = maxHr.toDoubleOrNull(),
-                        rollingWindowDays = window.toIntOrNull()?.coerceIn(14, 365) ?: 60,
+                        weightKg = parsed.getValue("weight").value,
+                        ftpOverride = parsed.getValue("ftp").value,
+                        thresholdHrOverride = parsed.getValue("lthr").value,
+                        maxHrOverride = parsed.getValue("maxHr").value,
+                        rollingWindowDays = parsed.getValue("window").value!!.toInt(),
                     )
                 }
             }) { Text("Save") }
@@ -103,17 +124,22 @@ fun SettingsScreen(
             OutlinedTextField(icuKey, { icuKey = it }, label = { Text("intervals.icu API key") }, singleLine = true,
                 visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
             OutlinedTextField(icuId, { icuId = it }, label = { Text("Athlete ID (0 = the key's owner)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(historyFrom, { historyFrom = it }, label = { Text("Download history from (YYYY-MM-DD)") }, singleLine = true,
-                supportingText = { Text("Blank = last 5 years. New rides come first; history fills in behind.") }, modifier = Modifier.fillMaxWidth())
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(historyFrom, { historyFrom = it; historyError = null }, label = { Text("Download history from (YYYY-MM-DD)") }, singleLine = true,
+                isError = historyError != null,
+                supportingText = { Text(historyError ?: "Blank = last 5 years. New rides come first; history fills in behind.") }, modifier = Modifier.fillMaxWidth())
+            // The whole row is the switch, so its text is the switch's accessible label.
+            Row(
+                Modifier.fillMaxWidth().toggleable(value = autoSync, role = Role.Switch, onValueChange = { autoSync = it }),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text("Sync automatically (every ~6 h and on open)", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                Switch(autoSync, { autoSync = it })
+                Switch(autoSync, onCheckedChange = null)
             }
             Explainer("Key: intervals.icu → Settings → Developer Settings. Connect Garmin Connect directly in intervals.icu – rides that arrive there via Strava can't be downloaded.")
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { onSaveSync(icuId, icuKey, historyFrom, autoSync, false) }) { Text("Save") }
-                Button(onClick = { onSaveSync(icuId, icuKey, historyFrom, autoSync, true) }, enabled = syncProgress == null && icuKey.isNotBlank()) { Text("Sync now") }
+                OutlinedButton(onClick = { saveSync(false) }) { Text("Save") }
+                Button(onClick = { saveSync(true) }, enabled = syncProgress == null && icuKey.isNotBlank()) { Text("Sync now") }
             }
             if (settings.syncConfigured) SyncStatus(settings, syncProgress)
         }
@@ -155,13 +181,32 @@ private fun SyncStatus(settings: AppSettings, progress: String?) {
     st.lastError?.let { KeyValue("Last error", it) }
 }
 
+private class Parsed(val value: Double?, val error: String?)
+
+/** Accepts "72.5" or "72,5" (comma-decimal locales); blank = "estimate it" unless [allowBlank] is false. */
+private fun parseField(text: String, range: ClosedFloatingPointRange<Double>, unit: String, allowBlank: Boolean = true): Parsed {
+    val t = text.trim().replace(',', '.')
+    if (t.isEmpty()) return if (allowBlank) Parsed(null, null) else Parsed(null, "Required")
+    val v = t.toDoubleOrNull() ?: return Parsed(null, "Not a number")
+    if (v !in range) return Parsed(null, "Enter ${range.start.toInt()}–${range.endInclusive.toInt()} $unit")
+    return Parsed(v, null)
+}
+
+/** Field text in a locale-neutral form that [parseField] always reads back exactly. */
+private fun fieldText(v: Double?): String = v?.let { if (it == Math.rint(it)) it.toLong().toString() else String.format(java.util.Locale.ROOT, "%.1f", it) }.orEmpty()
+
+private fun validateDate(text: String): String? =
+    if (text.isBlank() || runCatching { java.time.LocalDate.parse(text.trim()) }.isSuccess) null
+    else "Use YYYY-MM-DD, e.g. 2021-01-01"
+
 @Composable
-private fun NumberField(label: String, value: String, hint: String? = null, onChange: (String) -> Unit) {
+private fun NumberField(label: String, value: String, hint: String? = null, error: String? = null, onChange: (String) -> Unit) {
     OutlinedTextField(
         value = value,
-        onValueChange = { v -> onChange(v.filter { it.isDigit() || it == '.' }) },
+        onValueChange = { v -> onChange(v.filter { it.isDigit() || it == '.' || it == ',' }) },
         label = { Text(label) },
-        supportingText = hint?.let { { Text(it) } },
+        isError = error != null,
+        supportingText = (error ?: hint)?.let { { Text(it) } },
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
         modifier = Modifier.fillMaxWidth(),

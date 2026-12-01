@@ -348,7 +348,7 @@ fun DivergingBars(
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         items.forEachIndexed { i, (label, v) ->
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(label, Modifier.weight(1.3f), style = MaterialTheme.typography.bodySmall, maxLines = 2,
+                Text(label, Modifier.weight(1.3f), style = MaterialTheme.typography.bodySmall, maxLines = 3,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 Canvas(Modifier.weight(1f).height(14.dp)) {
                     val mid = size.width / 2

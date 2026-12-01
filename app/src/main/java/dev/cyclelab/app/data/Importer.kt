@@ -14,6 +14,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import java.io.BufferedInputStream
 import java.io.File
 
 data class ImportResult(val added: Int, val skipped: Int, val failed: Int, val duplicates: Int) {
@@ -32,22 +33,33 @@ data class ImportResult(val added: Int, val skipped: Int, val failed: Int, val d
 class Importer(private val store: RideStore) {
     private class Counter { var added = 0; var skipped = 0; var failed = 0; var duplicates = 0; var seen = 0 }
 
-    suspend fun importUris(resolver: ContentResolver, uris: List<Uri>, onProgress: (String) -> Unit): ImportResult =
+    suspend fun importUris(resolver: ContentResolver, uris: List<Uri?>, onProgress: (String) -> Unit): ImportResult =
         withContext(Dispatchers.IO) {
             val c = Counter()
             val batch = ArrayList<Pair<String, ByteArray>>()
             for (uri in uris) {
-                val name = displayName(resolver, uri) ?: uri.lastPathSegment ?: "file"
-                resolver.openInputStream(uri)?.use { input ->
-                    if (name.lowercase().endsWith(".zip")) {
-                        // scanZip's callback isn't suspending; we're on an IO thread, so block per batch.
-                        FitParser.scanZip(input, name) { n, bytes ->
-                            batch += n to bytes
-                            if (batch.size >= 16) { runBlocking { processBatch(batch, c) }; batch.clear(); onProgress("Imported ${c.added} rides (${c.seen} files read)…") }
+                // One unreadable item (missing file, revoked permission) must not sink the others.
+                if (uri == null) { c.failed++; continue }
+                try {
+                    val name = displayName(resolver, uri) ?: uri.lastPathSegment ?: "file"
+                    val raw = resolver.openInputStream(uri)
+                    if (raw == null) { c.failed++; continue }
+                    BufferedInputStream(raw).use { input ->
+                        // Detect zips by content: shared files often arrive without a usable name.
+                        if (isZip(input) || name.lowercase().endsWith(".zip")) {
+                            // scanZip's callback isn't suspending; we're on an IO thread, so block per batch.
+                            FitParser.scanZip(input, name) { n, bytes ->
+                                batch += n to bytes
+                                if (batch.size >= 16) { runBlocking { processBatch(batch, c) }; batch.clear(); onProgress("Imported ${c.added} rides (${c.seen} files read)…") }
+                            }
+                        } else {
+                            batch += name to input.readBytes()
                         }
-                    } else {
-                        batch += name to input.readBytes()
                     }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    c.failed++
                 }
             }
             processBatch(batch, c)
@@ -104,6 +116,15 @@ class Importer(private val store: RideStore) {
         c.duplicates += toAdd.size - unique.size
         c.added += unique.size
         store.addRides(unique)
+    }
+
+    private fun isZip(input: BufferedInputStream): Boolean {
+        input.mark(4)
+        val head = ByteArray(4)
+        var n = 0
+        while (n < 4) { val r = input.read(head, n, 4 - n); if (r < 0) break; n += r }
+        input.reset()
+        return n == 4 && head[0] == 'P'.code.toByte() && head[1] == 'K'.code.toByte() && head[2] == 3.toByte() && head[3] == 4.toByte()
     }
 
     private fun displayName(resolver: ContentResolver, uri: Uri): String? = runCatching {

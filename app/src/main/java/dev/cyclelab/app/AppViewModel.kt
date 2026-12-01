@@ -43,16 +43,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val settings: StateFlow<AppSettings> = store.settings
 
     /** Progress text while importing/syncing; null when idle. */
-    private val _busy = MutableStateFlow<String?>(null)
-    val busy: StateFlow<String?> = _busy.asStateFlow()
+    private val tasks = (app as CycleLabApp).tasks
+    val busy: StateFlow<String?> = tasks.busy
 
     /** One-shot user messages (shown as a snackbar). */
-    private val _message = MutableStateFlow<String?>(null)
-    val message: StateFlow<String?> = _message.asStateFlow()
-    fun messageShown() { _message.value = null }
+    /** Next user message to show (a snackbar); call [messageShown] once shown. */
+    val message: StateFlow<String?> = tasks.messages.map { it.firstOrNull() }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    fun messageShown() { message.value?.let(tasks::consumed) }
 
     /** Sync runs whose result was already shown (declared before init, which uses it). */
     private val shownSyncResults = HashSet<java.util.UUID>()
+
+    /** True only while a sync is actually running (not while it waits for network). */
+    val syncRunning: StateFlow<Boolean> = WorkManager.getInstance(app)
+        .getWorkInfosForUniqueWorkFlow(SyncWorker.UNIQUE_NOW)
+        .map { infos -> infos.any { it.state == WorkInfo.State.RUNNING } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     private val _loaded = MutableStateFlow(false)
     val loaded: StateFlow<Boolean> = _loaded.asStateFlow()
@@ -83,23 +89,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             WorkManager.getInstance(app).getWorkInfosForUniqueWorkFlow(SyncWorker.UNIQUE_NOW).collect { infos ->
                 val fresh = infos.filter { it.state.isFinished && shownSyncResults.add(it.id) }
                 if (!first) fresh.lastOrNull()?.let { info ->
-                    _message.value = info.outputData.getString(SyncWorker.KEY_MESSAGE)
-                        ?: if (info.state == WorkInfo.State.FAILED) "Sync failed – it will retry later" else null
+                    (info.outputData.getString(SyncWorker.KEY_MESSAGE)
+                        ?: if (info.state == WorkInfo.State.FAILED) "Sync failed – it will retry later" else null)?.let(tasks::post)
                 }
                 first = false
             }
         }
     }
 
-    fun import(uris: List<Uri>) = runBusy("Reading files…") {
-        val r = importer.importUris(getApplication<Application>().contentResolver, uris) { _busy.value = it }
+    fun import(uris: List<Uri?>) = runBusy("Reading files…") { progress ->
+        val r = importer.importUris(getApplication<Application>().contentResolver, uris, progress)
         r.describe()
     }
 
-    fun loadDemoData() = runBusy("Generating a sample season…") {
+    fun loadDemoData() = runBusy("Generating a sample season…") { progress ->
         val dir = File(getApplication<Application>().cacheDir, "sample").apply { deleteRecursively(); mkdirs() }
         withContext(Dispatchers.IO) { SampleSeason.write(dir, weeks = 40) }
-        val r = importer.importFiles(dir.listFiles().orEmpty().sortedBy { it.name }) { _busy.value = it }
+        val r = importer.importFiles(dir.listFiles().orEmpty().sortedBy { it.name }, progress)
         dir.deleteRecursively()
         r.describe() + " (synthetic demo data — clear it before importing your own)"
     }
@@ -121,7 +127,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Sync from intervals.icu now (also what pull-to-refresh calls). */
     fun syncNow() {
-        if (!store.settings.value.syncConfigured) { _message.value = "Connect intervals.icu in Settings to sync automatically"; return }
+        if (!store.settings.value.syncConfigured) { tasks.post("Connect intervals.icu in Settings to sync automatically"); return }
         SyncWorker.syncNow(getApplication())
     }
 
@@ -163,13 +169,5 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     suspend fun loadRide(id: String): Ride? = store.loadRide(id)
 
-    private fun runBusy(start: String, block: suspend () -> String) {
-        if (_busy.value != null) return
-        _busy.value = start
-        viewModelScope.launch {
-            val msg = try { block() } catch (e: Exception) { "Failed: ${e.message ?: e.javaClass.simpleName}" }
-            _busy.value = null
-            _message.value = msg
-        }
-    }
+    private fun runBusy(start: String, block: suspend (progress: (String) -> Unit) -> String) = tasks.run(start, block)
 }
