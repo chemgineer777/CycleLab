@@ -34,7 +34,8 @@ class AppTasks {
     fun post(message: String) = _messages.update { it + message }
     fun consumed(message: String) = _messages.update { list -> list.toMutableList().also { it.remove(message) } }
 
-    fun run(start: String, block: suspend (progress: (String) -> Unit) -> String) {
+    /** Runs [block] after any queued tasks; its non-null result is shown to the user. */
+    fun run(start: String, block: suspend (progress: (String) -> Unit) -> String?) {
         val queuedBehind = pending.getAndIncrement()
         if (queuedBehind > 0) _busy.value = (_busy.value ?: start) + " (+$queuedBehind queued)"
         scope.launch {
@@ -47,7 +48,7 @@ class AppTasks {
                 } catch (e: Exception) {
                     "Something went wrong (${e.javaClass.simpleName}). Please try again."
                 }
-                post(msg)
+                msg?.let(::post)
             }
             if (pending.decrementAndGet() == 0) _busy.value = null
         }

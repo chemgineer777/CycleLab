@@ -8,6 +8,9 @@ import dev.cyclelab.core.model.RideSummary
 import dev.cyclelab.core.metrics.RideAnalyzer
 import dev.cyclelab.core.sync.SyncState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -94,6 +97,69 @@ class RideStore(private val dir: File) {
             runCatching { json.decodeFromString(ser, f.readText()) }.onSuccess { return it }
         }
         return null
+    }
+
+    /** Rides analysed by an older version of the app. */
+    fun outdatedCount(): Int = _summaries.value.values.count { it.analysisVersion < RideAnalyzer.ANALYSIS_VERSION }
+
+    data class ReanalysisResult(val updated: Int, val removed: Int, val unchanged: Int) {
+        fun describe(): String = buildString {
+            append("Updated $updated ride${if (updated == 1) "" else "s"} to the latest analysis")
+            if (removed > 0) append(" · $removed file${if (removed == 1) "" else "s"} set aside (not a bike ride)")
+        }
+    }
+
+    /**
+     * Re-runs per-ride analysis, from the stored FIT files, for every ride analysed by an older
+     * app version - so fixes reach rides imported before them, with nothing to re-upload.
+     *
+     * Parsing happens outside the lock (imports and sync keep working); results are applied
+     * only to rides that still exist and are still outdated. A file the new rules say isn't a bike
+     * ride is moved to `fit/excluded/` rather than deleted. A file that can't be read keeps its
+     * old summary.
+     */
+    suspend fun reanalyzeOutdated(onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }): ReanalysisResult = withContext(Dispatchers.IO) {
+        load()
+        val outdated = _summaries.value.values.filter { it.analysisVersion < RideAnalyzer.ANALYSIS_VERSION }.map { it.id }
+        var updated = 0; var removed = 0; var unchanged = 0; var done = 0
+        for (chunk in outdated.chunked(16)) {
+            val results = coroutineScope {
+                chunk.map { id ->
+                    async(Dispatchers.Default) {
+                        val f = File(fitDir, "$id.fit")
+                        val res = if (f.exists()) runCatching { FitParser.parse(f) }.getOrNull() else null
+                        Triple(id, res, (res as? ParseResult.Success)?.ride?.let { RideAnalyzer.summarize(it) })
+                    }
+                }.awaitAll()
+            }
+            mutex.withLock {
+                var map = _summaries.value
+                for ((id, res, fresh) in results) {
+                    val cur = map[id] ?: continue // deleted meanwhile
+                    if (cur.analysisVersion >= RideAnalyzer.ANALYSIS_VERSION) continue
+                    when {
+                        fresh != null -> {
+                            if (fresh.id != id) { // e.g. a multisport file now starts at its bike leg
+                                File(fitDir, "$id.fit").renameTo(File(fitDir, "${fresh.id}.fit"))
+                                map = map - id
+                            }
+                            map = map + (fresh.id to fresh); updated++
+                        }
+                        res is ParseResult.Skipped -> {
+                            val excluded = File(fitDir, "excluded").apply { mkdirs() }
+                            File(fitDir, "$id.fit").renameTo(File(excluded, "$id.fit"))
+                            map = map - id; removed++
+                        }
+                        else -> { map = map + (id to cur.copy(analysisVersion = RideAnalyzer.ANALYSIS_VERSION)); unchanged++ }
+                    }
+                }
+                _summaries.value = map
+                flushLocked()
+            }
+            done += chunk.size
+            onProgress(done, outdated.size)
+        }
+        ReanalysisResult(updated, removed, unchanged)
     }
 
     fun hasRide(id: String): Boolean = id in _summaries.value && File(fitDir, "$id.fit").exists()

@@ -79,6 +79,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             store.load()
             _loaded.value = true
+            // Rides analysed by an older version are brought up to date from their FIT files.
+            val outdated = store.outdatedCount()
+            if (outdated > 0) tasks.run("Updating $outdated rides to the latest analysis…") { progress ->
+                val r = store.reanalyzeOutdated { done, total -> progress("Updating rides to the latest analysis… $done of $total") }
+                if (r.updated + r.removed > 0) r.describe() else null
+            }
             // Fetch anything new as soon as the app opens.
             applySchedule()
             if (store.settings.value.let { it.syncConfigured && it.autoSync }) SyncWorker.syncNow(getApplication())

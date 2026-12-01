@@ -21,6 +21,11 @@ data class RideSummary(
     val distanceKm: Double? = null,
     /** Local UTC offset where the ride happened, so it's counted on the day it was ridden. */
     val utcOffsetSec: Int? = null,
+    /**
+     * Version of the per-ride analysis that produced this summary ([dev.cyclelab.core.metrics.RideAnalyzer.ANALYSIS_VERSION]).
+     * Summaries saved by older app versions decode as 0 and are re-analysed from their FIT files.
+     */
+    val analysisVersion: Int = 0,
     val ascentM: Double? = null,
 
     val hasPower: Boolean,

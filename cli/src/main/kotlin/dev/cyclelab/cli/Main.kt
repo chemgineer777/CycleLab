@@ -89,13 +89,14 @@ private fun run(args: Array<String>) {
     val inFlight = java.util.concurrent.Semaphore(threads * 2)
     val found = AtomicInteger(); val parsed = AtomicInteger(); val skipped = AtomicInteger(); val failed = AtomicInteger()
     val summaries = ConcurrentHashMap<String, RideSummary>()
-    cache.forEach { (_, s) -> summaries[s.id] = s }
+    cache.forEach { (_, s) -> if (s.analysisVersion == RideAnalyzer.ANALYSIS_VERSION) summaries[s.id] = s }
 
     for (p in paths) {
         if (!p.exists()) fail("Not found: $p")
         FitParser.findFitPayloads(p) { name, bytes ->
             found.incrementAndGet()
-            if (cache.containsKey(name)) return@findFitPayloads
+            // Cached and analysed by the current version: reuse. Older analyses are redone.
+            if (cache[name]?.analysisVersion == RideAnalyzer.ANALYSIS_VERSION) return@findFitPayloads
             inFlight.acquire()
             pool.submit {
                 try { when (val res = FitParser.parse(bytes)) {
@@ -107,8 +108,8 @@ private fun run(args: Array<String>) {
                         val n = parsed.incrementAndGet()
                         if (n % 50 == 0) System.err.print("\rParsed $n rides…")
                     }
-                    is ParseResult.Skipped -> skipped.incrementAndGet()
-                    is ParseResult.Failed -> { failed.incrementAndGet(); System.err.println("\n$name: ${res.reason}") }
+                    is ParseResult.Skipped -> { skipped.incrementAndGet(); cache.remove(name) }
+                    is ParseResult.Failed -> { failed.incrementAndGet(); cache.remove(name); System.err.println("\n$name: ${res.reason}") }
                 } } finally { inFlight.release() }
             }
         }

@@ -43,6 +43,11 @@ How sync behaves:
 
 Duplicates are detected by ride start time, so mixing an export with sync is safe.
 
+**Updates never need a re-upload.** The original FIT files stay on the phone. Each stored ride
+records which version of the analysis produced it; when an update improves the per-ride analysis,
+the app re-analyses older rides from their FIT files in the background on first launch. (The CLI's
+`--cache` refreshes the same way.)
+
 ## What it analyses
 
 **Per ride** — NP, IF, TSS, VI, kJ, power curve, time in Coggan power zones / HR zones, efficiency
@@ -93,7 +98,7 @@ Requirements: JDK 17+ and the Android SDK (Android Studio installs it).
 ./gradlew :core:test                 # 131 engine tests: known-truth physiology, FIT edge cases, scale, sync vs a fake server
 ./gradlew :app:assembleDebug         # app/build/outputs/apk/debug/app-debug.apk
 ./gradlew :app:assembleRelease       # minified, signed with the debug key for sideloading
-./gradlew :app:testDebugUnitTest     # 164 app tests: screens, user flows, sync worker + storage integration
+./gradlew :app:testDebugUnitTest     # 170 app tests: screens, user flows, sync worker + storage integration, upgrade re-analysis
 tools/fake-icu/e2e.sh                # CLI sync end-to-end against a fake intervals.icu server
 ```
 

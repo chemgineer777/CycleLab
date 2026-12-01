@@ -9,6 +9,13 @@ import dev.cyclelab.core.util.Stats
 
 /** Turns a parsed [Ride] into a threshold-independent [RideSummary]. */
 object RideAnalyzer {
+    /**
+     * Bump whenever parsing or per-ride metrics change in a way that alters stored summaries:
+     * apps and the CLI re-analyse older summaries from their original FIT files.
+     *  1 - initial release; 2 - dropouts, sustained max HR, multisport legs, local day, decoupling window.
+     */
+    const val ANALYSIS_VERSION = 2
+
     private const val WARMUP_SEC = 600
     private const val BLOCK_SEC = 30
     private val DURABILITY_KJ = (0..5000 step 500).toList()
@@ -34,6 +41,7 @@ object RideAnalyzer {
             elapsedSec = ride.totalElapsedSec,
             distanceKm = ride.totalDistanceM?.div(1000.0),
             utcOffsetSec = ride.utcOffsetSec,
+            analysisVersion = ANALYSIS_VERSION,
             ascentM = ride.totalAscentM,
             hasPower = p != null,
             hasHr = hr != null,
