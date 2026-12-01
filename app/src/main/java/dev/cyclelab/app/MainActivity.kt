@@ -32,6 +32,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -97,6 +98,13 @@ class MainActivity : ComponentActivity() {
         (if (Build.VERSION.SDK_INT >= 33) getParcelableArrayListExtra(key, Uri::class.java) else getParcelableArrayListExtra(key)).orEmpty()
 }
 
+/** Pull down to sync new rides. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun Refreshable(refreshing: Boolean, onRefresh: () -> Unit, content: @Composable () -> Unit) {
+    PullToRefreshBox(isRefreshing = refreshing, onRefresh = onRefresh, modifier = Modifier.fillMaxSize()) { content() }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CycleLabUi(vm: AppViewModel) {
@@ -106,6 +114,7 @@ private fun CycleLabUi(vm: AppViewModel) {
     val busy by vm.busy.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
     val loaded by vm.loaded.collectAsStateWithLifecycle()
+    val syncProgress by vm.syncProgress.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
     val backStack by nav.currentBackStackEntryAsState()
@@ -131,7 +140,7 @@ private fun CycleLabUi(vm: AppViewModel) {
                         }
                     },
                 )
-                busy?.let {
+                (busy ?: syncProgress)?.let {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                     Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.labelMedium)
                 }
@@ -160,9 +169,13 @@ private fun CycleLabUi(vm: AppViewModel) {
     ) { padding ->
         NavHost(nav, startDestination = Tab.Trends.route, modifier = Modifier.padding(padding).fillMaxSize()) {
             composable(Tab.Trends.route) {
-                TrendsScreen(analysis.report, loading = !loaded || analysis.computing, onImport = openPicker, onDemo = vm::loadDemoData)
+                Refreshable(syncProgress != null, vm::syncNow) {
+                    TrendsScreen(analysis.report, loading = !loaded || analysis.computing, onImport = openPicker, onDemo = vm::loadDemoData)
+                }
             }
-            composable(Tab.Rides.route) { RidesScreen(analysis.report) { id -> nav.navigate("ride/$id") } }
+            composable(Tab.Rides.route) {
+                Refreshable(syncProgress != null, vm::syncNow) { RidesScreen(analysis.report) { id -> nav.navigate("ride/$id") } }
+            }
             composable(Tab.Insights.route) { InsightsScreen(analysis.report) }
             composable(Tab.Settings.route) {
                 SettingsScreen(
@@ -170,8 +183,8 @@ private fun CycleLabUi(vm: AppViewModel) {
                     report = analysis.report,
                     busy = busy != null,
                     onSaveAthlete = { vm.updateAthlete(it) },
-                    onSaveIntervals = vm::updateIntervals,
-                    onSync = { vm.syncIntervals() },
+                    syncProgress = syncProgress,
+                    onSaveSync = vm::updateSync,
                     onImport = openPicker,
                     onDemo = vm::loadDemoData,
                     onShare = {

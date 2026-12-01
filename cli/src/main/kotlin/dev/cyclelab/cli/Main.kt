@@ -18,6 +18,9 @@ import kotlin.system.exitProcess
 private const val USAGE = """
 Usage: cyclelab <path>... [options]
        cyclelab generate-sample <dir> [weeks]   (write a synthetic season of FIT files to try it out)
+       cyclelab sync <dir> --icu-key <key> [--icu-athlete 0] [--history-from 2020-01-01]
+                [--icu-url https://intervals.icu] [--max-downloads N]
+                (download rides from intervals.icu into <dir>; re-run to fetch only new ones)
 
   <path>              FIT files, folders, or zips (e.g. your unzipped Garmin Connect data export)
 
@@ -36,6 +39,7 @@ private val json = Json { prettyPrint = false; ignoreUnknownKeys = true; allowSp
 fun main(args: Array<String>) {
     System.setOut(java.io.PrintStream(java.io.FileOutputStream(java.io.FileDescriptor.out), true, "UTF-8"))
     if (args.isEmpty() || args.contains("-h") || args.contains("--help")) { println(USAGE.trimIndent()); return }
+    if (args[0] == "sync") { sync(args.drop(1)); return }
     if (args[0] == "generate-sample") {
         val dir = File(args.getOrNull(1) ?: fail("generate-sample needs a directory"))
         val n = dev.cyclelab.core.sample.SampleSeason.write(dir, weeks = args.getOrNull(2)?.toInt() ?: 40)
@@ -107,3 +111,44 @@ fun main(args: Array<String>) {
 private data class CacheFile(val entries: Map<String, RideSummary>)
 
 private fun fail(msg: String): Nothing { System.err.println(msg); System.err.println(USAGE.trimIndent()); exitProcess(1) }
+
+@kotlinx.serialization.Serializable
+private data class CliSyncFile(val state: dev.cyclelab.core.sync.SyncState = dev.cyclelab.core.sync.SyncState(), val rideIds: Set<String> = emptySet())
+
+/** Downloads rides into a folder; state lives in <dir>/.cyclelab-sync.json so re-runs are incremental. */
+private fun sync(args: List<String>) {
+    val dir = File(args.firstOrNull()?.takeIf { !it.startsWith("--") } ?: fail("sync needs a target directory"))
+    val opts = args.drop(1).chunked(2).associate { it[0].removePrefix("--") to (it.getOrNull(1) ?: fail("Missing value for ${it[0]}")) }
+    val key = opts["icu-key"] ?: System.getenv("INTERVALS_API_KEY") ?: fail("--icu-key (or INTERVALS_API_KEY) is required")
+    dir.mkdirs()
+    val stateFile = File(dir, ".cyclelab-sync.json")
+    var saved = if (stateFile.exists()) json.decodeFromString(CliSyncFile.serializer(), stateFile.readText()) else CliSyncFile()
+    val rideIds = saved.rideIds.toMutableSet()
+
+    val client = dev.cyclelab.core.sync.IntervalsIcuClient(opts["icu-athlete"] ?: "0", key, opts["icu-url"] ?: "https://intervals.icu")
+    val engine = dev.cyclelab.core.sync.SyncEngine(
+        source = client,
+        import = { id, bytes ->
+            when (val r = FitParser.parse(bytes)) {
+                is ParseResult.Success -> if (!rideIds.add(r.ride.id)) dev.cyclelab.core.sync.ImportOutcome.DUPLICATE else {
+                    val gz = bytes.size > 2 && bytes[0] == 0x1f.toByte() && bytes[1] == 0x8b.toByte()
+                    File(dir, "icu_$id.fit" + if (gz) ".gz" else "").writeBytes(bytes)
+                    dev.cyclelab.core.sync.ImportOutcome.ADDED
+                }
+                is ParseResult.Skipped -> dev.cyclelab.core.sync.ImportOutcome.NOT_CYCLING
+                is ParseResult.Failed -> dev.cyclelab.core.sync.ImportOutcome.UNREADABLE
+            }
+        },
+        onProgress = { System.err.print("\r\u001b[2K$it") },
+        onCheckpoint = { st -> saved = CliSyncFile(st, rideIds.toSet()); stateFile.writeText(json.encodeToString(CliSyncFile.serializer(), saved)) },
+    )
+    val report = engine.run(saved.state, dev.cyclelab.core.sync.SyncOptions(
+        historyFrom = java.time.LocalDate.parse(opts["history-from"] ?: java.time.LocalDate.now().minusYears(5).toString()),
+        maxDownloads = opts["max-downloads"]?.toInt() ?: Int.MAX_VALUE,
+    ))
+    System.err.println()
+    println("Sync: ${report.describe()}. Listed ${report.listed}, downloaded ${report.downloaded}.")
+    report.state.lastError?.let { println("Error: $it") }
+    report.state.backfilledToDay?.let { println("History downloaded back to ${java.time.LocalDate.ofEpochDay(it)}") }
+    if (report.state.lastError != null) exitProcess(2)
+}

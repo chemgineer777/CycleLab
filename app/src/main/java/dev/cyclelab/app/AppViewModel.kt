@@ -6,7 +6,10 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.cyclelab.app.data.AppSettings
 import dev.cyclelab.app.data.Importer
-import dev.cyclelab.app.data.IntervalsIcuClient
+import dev.cyclelab.app.data.SyncWorker
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import kotlinx.coroutines.flow.map
 import dev.cyclelab.app.data.RideStore
 import dev.cyclelab.core.fitness.AthleteSettings
 import dev.cyclelab.core.fitness.FitnessAnalyzer
@@ -29,7 +32,6 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.time.LocalDate
 import java.time.ZoneId
 
 data class Analysis(val report: FitnessReport?, val summaries: Map<String, RideSummary>, val computing: Boolean)
@@ -65,7 +67,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         .stateIn(viewModelScope, SharingStarted.Eagerly, Analysis(null, emptyMap(), computing = true))
 
     init {
-        viewModelScope.launch { store.load(); _loaded.value = true }
+        viewModelScope.launch {
+            store.load()
+            _loaded.value = true
+            // Fetch anything new as soon as the app opens.
+            applySchedule()
+            if (store.settings.value.let { it.syncConfigured && it.autoSync }) SyncWorker.syncNow(getApplication())
+        }
+        // Surface each finished sync's summary once.
+        viewModelScope.launch {
+            var first = true // results already finished before the app opened aren't news
+            WorkManager.getInstance(app).getWorkInfosForUniqueWorkFlow(SyncWorker.UNIQUE_NOW).collect { infos ->
+                val fresh = infos.filter { it.state == WorkInfo.State.SUCCEEDED && shownSyncResults.add(it.id) }
+                if (!first) fresh.lastOrNull()?.outputData?.getString(SyncWorker.KEY_MESSAGE)?.let { _message.value = it }
+                first = false
+            }
+        }
     }
 
     fun import(uris: List<Uri>) = runBusy("Reading files…") {
@@ -81,31 +98,52 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         r.describe() + " (synthetic demo data — clear it before importing your own)"
     }
 
-    fun syncIntervals(daysBack: Long = 730) = runBusy("Connecting to intervals.icu…") {
-        val s = store.settings.value
-        if (s.intervalsApiKey.isBlank()) return@runBusy "Add your intervals.icu API key first"
-        val client = IntervalsIcuClient(s.intervalsAthleteId.ifBlank { "0" }, s.intervalsApiKey.trim())
-        val rides = withContext(Dispatchers.IO) { client.listRides(LocalDate.now().minusDays(daysBack), LocalDate.now()) }
-        val todo = rides.filter { it.id !in s.syncedIntervalsIds }
-        var added = 0; var failed = 0
-        val done = HashSet<String>()
-        todo.forEachIndexed { i, a ->
-            _busy.value = "Downloading ${i + 1} of ${todo.size}…"
-            runCatching { withContext(Dispatchers.IO) { client.downloadOriginal(a.id) } }
-                .onSuccess { bytes -> if (importer.importBytes(a.id, bytes)) added++; done += a.id }
-                .onFailure { failed++ }
-            if (done.size % 20 == 0) store.updateSettings { it.copy(syncedIntervalsIds = it.syncedIntervalsIds + done) }
+    /** Progress text while a sync runs in the background; null when idle. */
+    val syncProgress: StateFlow<String?> = WorkManager.getInstance(app)
+        .getWorkInfosForUniqueWorkFlow(SyncWorker.UNIQUE_NOW)
+        .map { infos ->
+            val running = infos.firstOrNull { it.state == WorkInfo.State.RUNNING }
+            val queued = infos.any { it.state == WorkInfo.State.ENQUEUED }
+            when {
+                running != null -> running.progress.getString(SyncWorker.KEY_MESSAGE) ?: "Syncing…"
+                queued -> "Sync queued (waiting for network)…"
+                else -> null
+            }
         }
-        store.updateSettings { it.copy(syncedIntervalsIds = it.syncedIntervalsIds + done) }
-        "intervals.icu: ${todo.size} new rides found, $added imported" + if (failed > 0) ", $failed could not be downloaded" else ""
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    private val shownSyncResults = HashSet<java.util.UUID>()
+
+    /** Sync from intervals.icu now (also what pull-to-refresh calls). */
+    fun syncNow() {
+        if (!store.settings.value.syncConfigured) { _message.value = "Connect intervals.icu in Settings to sync automatically"; return }
+        SyncWorker.syncNow(getApplication())
     }
 
     fun updateAthlete(transform: (AthleteSettings) -> AthleteSettings) = viewModelScope.launch {
         store.updateSettings { it.copy(athlete = transform(it.athlete)) }
     }
 
-    fun updateIntervals(athleteId: String, apiKey: String) = viewModelScope.launch {
-        store.updateSettings { it.copy(intervalsAthleteId = athleteId.trim(), intervalsApiKey = apiKey.trim()) }
+    fun updateSync(athleteId: String, apiKey: String, historyFrom: String, autoSync: Boolean, syncAfter: Boolean) = viewModelScope.launch {
+        val before = store.settings.value
+        val credsChanged = before.intervalsApiKey != apiKey.trim() || before.intervalsAthleteId != athleteId.trim()
+        store.updateSettings {
+            it.copy(
+                intervalsAthleteId = athleteId.trim().ifBlank { "0" },
+                intervalsApiKey = apiKey.trim(),
+                historyFrom = historyFrom.trim(),
+                autoSync = autoSync,
+                // A different account means previously-seen ids are meaningless.
+                sync = if (credsChanged) dev.cyclelab.core.sync.SyncState() else it.sync,
+            )
+        }
+        applySchedule()
+        if (syncAfter) syncNow()
+    }
+
+    private fun applySchedule() {
+        val s = store.settings.value
+        if (s.syncConfigured && s.autoSync) SyncWorker.schedulePeriodic(getApplication()) else SyncWorker.cancelPeriodic(getApplication())
     }
 
     fun deleteAll() = runBusy("Deleting…") { store.deleteAll(); "All rides deleted" }

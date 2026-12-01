@@ -7,6 +7,7 @@ import dev.cyclelab.core.fit.FitParser
 import dev.cyclelab.core.fit.ParseResult
 import dev.cyclelab.core.metrics.RideAnalyzer
 import dev.cyclelab.core.model.RideSummary
+import dev.cyclelab.core.sync.ImportOutcome
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -62,11 +63,16 @@ class Importer(private val store: RideStore) {
         ImportResult(c.added, c.skipped, c.failed, c.duplicates)
     }
 
-    /** Parses one downloaded file (intervals.icu sync). Returns true if a new ride was added. */
-    suspend fun importBytes(name: String, bytes: ByteArray): Boolean {
+    /** Parses and stores one downloaded file (intervals.icu sync). */
+    suspend fun importBytes(name: String, bytes: ByteArray): ImportOutcome {
         val c = Counter()
         processBatch(listOf(name to bytes), c)
-        return c.added > 0
+        return when {
+            c.added > 0 -> ImportOutcome.ADDED
+            c.duplicates > 0 -> ImportOutcome.DUPLICATE
+            c.skipped > 0 -> ImportOutcome.NOT_CYCLING
+            else -> ImportOutcome.UNREADABLE
+        }
     }
 
     private suspend fun processBatch(batch: List<Pair<String, ByteArray>>, c: Counter) = coroutineScope {

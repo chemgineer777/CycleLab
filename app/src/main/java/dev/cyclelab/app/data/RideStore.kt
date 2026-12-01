@@ -5,6 +5,7 @@ import dev.cyclelab.core.fit.ParseResult
 import dev.cyclelab.core.fitness.AthleteSettings
 import dev.cyclelab.core.model.Ride
 import dev.cyclelab.core.model.RideSummary
+import dev.cyclelab.core.sync.SyncState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -21,9 +22,16 @@ data class AppSettings(
     val athlete: AthleteSettings = AthleteSettings(),
     val intervalsAthleteId: String = "0",
     val intervalsApiKey: String = "",
-    /** intervals.icu activity ids already downloaded, so re-syncs only fetch new rides. */
-    val syncedIntervalsIds: Set<String> = emptySet(),
-)
+    /** Sync automatically in the background (every ~6 h) and when the app opens. */
+    val autoSync: Boolean = true,
+    /** How far back to download history (ISO date); blank = 5 years. */
+    val historyFrom: String = "",
+    val sync: SyncState = SyncState(),
+) {
+    val syncConfigured: Boolean get() = intervalsApiKey.isNotBlank()
+    fun historyFromDate(): java.time.LocalDate =
+        runCatching { java.time.LocalDate.parse(historyFrom) }.getOrNull() ?: java.time.LocalDate.now().minusYears(5)
+}
 
 @Serializable
 private data class SummaryFile(val rides: List<RideSummary>)
@@ -46,8 +54,13 @@ class RideStore(private val dir: File) {
     private val _settings = MutableStateFlow(AppSettings())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 
+    @Volatile private var loaded = false
+
+    /** Idempotent: the UI and the background sync worker can both call it. */
     suspend fun load() = withContext(Dispatchers.IO) {
         mutex.withLock {
+            if (loaded) return@withLock
+            loaded = true
             if (summariesFile.exists()) {
                 runCatching { json.decodeFromString(SummaryFile.serializer(), summariesFile.readText()) }
                     .onSuccess { f -> _summaries.value = f.rides.associateBy { it.id } }
@@ -90,7 +103,7 @@ class RideStore(private val dir: File) {
             fitDir.listFiles()?.forEach { it.delete() }
             summariesFile.delete()
             _summaries.value = emptyMap()
-            val keep = _settings.value.copy(syncedIntervalsIds = emptySet())
+            val keep = _settings.value.copy(sync = SyncState())
             writeAtomically(settingsFile, json.encodeToString(AppSettings.serializer(), keep))
             _settings.value = keep
         }
