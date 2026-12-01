@@ -73,7 +73,7 @@ dependencies {
     testImplementation(libs.robolectric)
     testImplementation(platform(libs.compose.bom))
     testImplementation(libs.compose.ui.test.junit4)
-    // App-level sync integration tests (TestListenableWorkerBuilder, test WorkManager).
+    // Sync integration and flow tests drive the real worker / MainActivity, which use WorkManager.
     testImplementation("androidx.work:work-testing:2.10.1")
 }
 
