@@ -73,6 +73,8 @@ dependencies {
     testImplementation(libs.robolectric)
     testImplementation(platform(libs.compose.bom))
     testImplementation(libs.compose.ui.test.junit4)
+    // App-level sync integration tests (TestListenableWorkerBuilder, test WorkManager).
+    testImplementation("androidx.work:work-testing:2.10.1")
 }
 
 // Robolectric's native-graphics runtime: pin a patch version (1.0.16 was rate-limited on Maven
