@@ -10,11 +10,14 @@ import kotlin.math.abs
 /** Plain-text rendering of a [FitnessReport] (used by the CLI and the app's "share report"). */
 object TextReport {
     fun render(r: FitnessReport): String = buildString {
-        val rides = r.rides
+        val rides = r.rides.filter { !it.excluded }
         if (rides.isEmpty()) { appendLine("No cycling activities found."); return@buildString }
         val first = LocalDate.ofEpochDay(rides.first().epochDay)
         val last = LocalDate.ofEpochDay(rides.last().epochDay)
         h1("CycleLab report — ${rides.size} rides, $first → $last")
+        val excluded = r.rides.count { it.excluded }
+        val noPower = r.rides.count { it.powerIgnored && !it.excluded }
+        if (excluded + noPower > 0) appendLine("($excluded ride(s) excluded, $noPower with power ignored, by your choice)")
 
         val c = r.current
         h2("Where you are now")
@@ -30,6 +33,7 @@ object TextReport {
         h2("Monthly trends")
         val months = rides.groupBy { YearMonth.from(LocalDate.ofEpochDay(it.epochDay)) }.toSortedMap()
         appendLine(row("Month", "Rides", "Hours", "TSS", "eFTP", "Best 5m", "VO2est", "EF", "HR@${r.referencePower?.f0() ?: "-"}W", "CTL"))
+        r.referencePowerBasis?.let { appendLine("  HR@${r.referencePower?.f0()}W: reference power is $it, fixed across your history.") }
         for ((ym, rs) in months) {
             val end = ym.atEndOfMonth().toEpochDay()
             val start = ym.atDay(1).toEpochDay()

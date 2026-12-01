@@ -61,6 +61,7 @@ fun SettingsScreen(
     var lthr by rememberSaveable(a.thresholdHrOverride) { mutableStateOf(fieldText(a.thresholdHrOverride)) }
     var maxHr by rememberSaveable(a.maxHrOverride) { mutableStateOf(fieldText(a.maxHrOverride)) }
     var window by rememberSaveable(a.rollingWindowDays) { mutableStateOf(a.rollingWindowDays.toString()) }
+    var refPower by rememberSaveable(a.hrReferencePower) { mutableStateOf(fieldText(a.hrReferencePower)) }
     var athleteErrors by rememberSaveable { mutableStateOf(mapOf<String, String>()) }
     val syncKey = listOf(settings.intervalsAthleteId, settings.intervalsApiKey, settings.historyFrom, settings.autoSync.toString())
     var icuId by rememberSaveable(syncKey) { mutableStateOf(settings.intervalsAthleteId) }
@@ -97,6 +98,9 @@ fun SettingsScreen(
             NumberField("Threshold HR (bpm)", lthr, c?.thresholdHr?.let { "Estimated: ${Fmt.f0(it)} – ${c.thresholdHrSource}" }, athleteErrors["lthr"]) { lthr = it }
             NumberField("Max HR (bpm)", maxHr, c?.maxHr?.let { "Estimated: ${Fmt.f0(it)} – ${c.maxHrSource}" }, athleteErrors["maxHr"]) { maxHr = it }
             NumberField("eFTP look-back window (days)", window, null, athleteErrors["window"]) { window = it }
+            NumberField("Reference power for the HR trend (W)", refPower,
+                report?.referencePower?.let { "Now ${Fmt.f0(it)} W (${report.referencePowerBasis}). Blank = ≈65% of FTP, an easy aerobic power." },
+                athleteErrors["refPower"]) { refPower = it }
             Spacer(Modifier.height(8.dp))
             Button(onClick = {
                 // Validate everything first: a typo must never silently clear or corrupt a value.
@@ -106,6 +110,7 @@ fun SettingsScreen(
                     "lthr" to parseField(lthr, 80.0..220.0, "bpm"),
                     "maxHr" to parseField(maxHr, 100.0..230.0, "bpm"),
                     "window" to parseField(window, 14.0..365.0, "days", allowBlank = false),
+                    "refPower" to parseField(refPower, 50.0..600.0, "W"),
                 )
                 athleteErrors = parsed.mapNotNull { (k, v) -> v.error?.let { k to it } }.toMap()
                 if (athleteErrors.isEmpty()) onSaveAthlete {
@@ -115,6 +120,7 @@ fun SettingsScreen(
                         thresholdHrOverride = parsed.getValue("lthr").value,
                         maxHrOverride = parsed.getValue("maxHr").value,
                         rollingWindowDays = parsed.getValue("window").value!!.toInt(),
+                        hrReferencePower = parsed.getValue("refPower").value,
                     )
                 }
             }) { Text("Save") }

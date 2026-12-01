@@ -75,6 +75,15 @@ top-third-vs-bottom-third comparisons, a ridge regression of the training mix, t
 each session type relative to your typical 4-week change, and your best and worst blocks with
 what they contained. It's honest about being correlational — caveats are shown in the app.
 
+**Bad data** — on any ride's page: *Ignore power data* (mis-calibrated meter, glitches: the ride
+still counts toward training load from heart rate, but leaves the power curve, FTP, VO2max and
+efficiency) or *Exclude ride* (left out of everything). Both are reversible and the ride stays
+listed, marked.
+
+**Heart rate at reference power** — HR at one fixed power, tracked across your history: as you
+get fitter it falls. The power defaults to an easy aerobic ~65% of FTP (or your typical steady
+power if you rarely ride near that), and can be set in Settings.
+
 Thresholds (FTP, LTHR, max HR) are estimated from your data but can be set manually. Changing them
 is instant: rides are stored as threshold-independent summaries (with power/HR histograms), so
 nothing needs re-parsing.

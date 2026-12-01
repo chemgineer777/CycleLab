@@ -141,6 +141,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         store.updateSettings { it.copy(athlete = transform(it.athlete)) }
     }
 
+    /** Leave a ride out of all analysis (or bring it back). Kept in settings, so re-analysis and sync respect it. */
+    fun setRideExcluded(id: String, excluded: Boolean) = updateAthlete {
+        it.copy(excludedRideIds = if (excluded) it.excludedRideIds + id else it.excludedRideIds - id)
+    }
+
+    /** Ignore a ride's power data (bad meter reading); the ride still counts from heart rate. */
+    fun setRidePowerIgnored(id: String, ignored: Boolean) = updateAthlete {
+        it.copy(powerIgnoredRideIds = if (ignored) it.powerIgnoredRideIds + id else it.powerIgnoredRideIds - id)
+    }
+
     fun updateSync(athleteId: String, apiKey: String, historyFrom: String, autoSync: Boolean, syncAfter: Boolean) = viewModelScope.launch {
         val before = store.settings.value
         val newId = athleteId.trim().ifBlank { "0" }

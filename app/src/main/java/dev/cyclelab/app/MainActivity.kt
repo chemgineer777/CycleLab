@@ -205,7 +205,12 @@ private fun CycleLabUi(vm: AppViewModel) {
             }
             composable("ride/{id}") { entry ->
                 val id = entry.arguments?.getString("id").orEmpty()
-                RideDetailScreen(id, analysis.report, analysis.summaries[id], vm::loadRide)
+                RideDetailScreen(
+                    id, analysis.report, analysis.summaries[id],
+                    onSetExcluded = { vm.setRideExcluded(id, it) },
+                    onSetPowerIgnored = { vm.setRidePowerIgnored(id, it) },
+                    loadRide = vm::loadRide,
+                )
             }
         }
     }

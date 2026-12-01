@@ -20,6 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.cyclelab.app.ui.Fmt
@@ -35,13 +36,20 @@ fun RidesScreen(report: FitnessReport?, onOpen: (String) -> Unit) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         items(rides, key = { it.id }) { r ->
             Card(
-                Modifier.fillMaxWidth().clickable { onOpen(r.id) },
+                // Excluded rides stay listed (so they can be restored) but are visibly set apart.
+                Modifier.fillMaxWidth().clickable { onOpen(r.id) }.alpha(if (r.excluded) 0.55f else 1f),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             ) {
                 Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(Fmt.fullDate(r.epochDay), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                        AssistChip(onClick = { onOpen(r.id) }, label = { Text(r.sessionType.label + if (r.indoor) " · indoor" else "") })
+                        AssistChip(onClick = { onOpen(r.id) }, label = {
+                            Text(when {
+                                r.excluded -> "Excluded"
+                                r.powerIgnored -> r.sessionType.label + " · power ignored"
+                                else -> r.sessionType.label + if (r.indoor) " · indoor" else ""
+                            })
+                        })
                     }
                     Spacer(Modifier.height(2.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

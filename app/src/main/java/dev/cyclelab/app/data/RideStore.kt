@@ -211,7 +211,11 @@ class RideStore(private val dir: File) {
             fitDir.listFiles()?.forEach { it.delete() }
             _summaries.value = emptyMap()
             flushLocked()
-            val keep = _settings.value.let { it.copy(sync = SyncState(), syncEpoch = it.syncEpoch + 1) }
+            // Per-ride choices (excluded / power ignored) refer to rides that no longer exist.
+            val keep = _settings.value.let {
+                it.copy(sync = SyncState(), syncEpoch = it.syncEpoch + 1,
+                    athlete = it.athlete.copy(excludedRideIds = emptySet(), powerIgnoredRideIds = emptySet()))
+            }
             writeJson(settingsFile, json.encodeToString(AppSettings.serializer(), keep))
             _settings.value = keep
         }

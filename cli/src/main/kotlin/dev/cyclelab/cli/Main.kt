@@ -32,6 +32,9 @@ Options:
   --tz <zone>         Time zone for day boundaries, e.g. Europe/London (default: system)
   --cache <file>      Store parsed ride summaries here; later runs only parse new files
   --json <file>       Also write the full analysis as JSON
+  --exclude <ids>     Comma-separated ride ids (e.g. ride-1714550400) to leave out of the analysis
+  --ignore-power <ids> Ride ids whose power data is wrong; they count from heart rate only
+  --ref-power <W>     Power for the "HR at reference power" trend (default ~65% of FTP)
 """
 
 private val json = Json { prettyPrint = false; ignoreUnknownKeys = true; allowSpecialFloatingPointValues = true }
@@ -71,6 +74,9 @@ private fun run(args: Array<String>) {
         maxHrOverride = opts["maxhr"]?.toDouble(),
         thresholdHrOverride = opts["lthr"]?.toDouble(),
         zoneId = opts["tz"] ?: java.time.ZoneId.systemDefault().id,
+        excludedRideIds = opts["exclude"]?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet().orEmpty(),
+        powerIgnoredRideIds = opts["ignore-power"]?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet().orEmpty(),
+        hrReferencePower = opts["ref-power"]?.toDouble(),
     )
 
     // Cached summaries keyed by source file name, so re-runs only parse new files.

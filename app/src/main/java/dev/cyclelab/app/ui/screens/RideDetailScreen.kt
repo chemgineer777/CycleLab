@@ -56,6 +56,8 @@ fun RideDetailScreen(
     id: String,
     report: FitnessReport?,
     summary: RideSummary?,
+    onSetExcluded: (Boolean) -> Unit = {},
+    onSetPowerIgnored: (Boolean) -> Unit = {},
     loadRide: suspend (String) -> Ride?,
 ) {
     val row = report?.rides?.firstOrNull { it.id == id }
@@ -73,14 +75,21 @@ fun RideDetailScreen(
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Text(Fmt.fullDate(row.epochDay), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-            Text("${row.sessionType.label} · ${row.sessionType.description}" + if (row.indoor) " · indoor" else "",
+            Text(when {
+                    row.excluded -> "Excluded from analysis"
+                    row.powerIgnored -> "Power ignored · analysed from heart rate"
+                    else -> "${row.sessionType.label} · ${row.sessionType.description}"
+                } + if (row.indoor) " · indoor" else "",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        item { UseInAnalysisRow(row.excluded, row.powerIgnored, summary.hasPower, onSetExcluded, onSetPowerIgnored) }
         item {
             StatRow(
                 Triple("Time", Fmt.duration(row.movingMin), row.distanceKm?.let { "%.1f km".format(it) }),
-                Triple("TSS", Fmt.f0(row.tss), "IF ${Fmt.f2(row.intensityFactor)}"),
-                Triple("NP", row.normalizedPower?.let { "${Fmt.f0(it)} W" } ?: "–", "avg ${Fmt.f0(row.avgPower)} W"),
+                Triple("TSS", Fmt.f0(row.tss), if (row.powerIgnored) "from heart rate" else "IF ${Fmt.f2(row.intensityFactor)}"),
+                // Show what the file recorded even when it's ignored, so the bad reading is visible.
+                Triple("NP", summary.normalizedPower?.let { "${Fmt.f0(it)} W" } ?: "–",
+                    if (row.powerIgnored) "ignored in analysis" else "avg ${Fmt.f0(summary.avgPower)} W"),
             )
         }
         item {
@@ -192,6 +201,38 @@ fun RideDetailScreen(
             }
         }
         item { Spacer(Modifier.height(24.dp)) }
+    }
+}
+
+/**
+ * Lets the rider keep a bad recording from skewing their analysis, reversibly. A compact chip row:
+ * it's an occasional action, so it shouldn't push the ride's charts down on every page.
+ */
+@Composable
+private fun UseInAnalysisRow(
+    excluded: Boolean,
+    powerIgnored: Boolean,
+    hasPower: Boolean,
+    onSetExcluded: (Boolean) -> Unit,
+    onSetPowerIgnored: (Boolean) -> Unit,
+) {
+    androidx.compose.foundation.layout.Column {
+        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (hasPower) androidx.compose.material3.FilterChip(
+                selected = powerIgnored, enabled = !excluded,
+                onClick = { onSetPowerIgnored(!powerIgnored) },
+                label = { Text("Ignore power data") },
+            )
+            androidx.compose.material3.FilterChip(
+                selected = excluded,
+                onClick = { onSetExcluded(!excluded) },
+                label = { Text("Exclude ride") },
+            )
+        }
+        when {
+            excluded -> Explainer("Left out of every calculation – trends, power curve, FTP, training load and insights. Tap again to include it.")
+            powerIgnored -> Explainer("Power from this ride is ignored (power curve, FTP, VO2max, efficiency). It still counts toward training load, from heart rate.")
+        }
     }
 }
 

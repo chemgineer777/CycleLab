@@ -134,7 +134,8 @@ fun TrendsScreen(report: FitnessReport?, loading: Boolean, onImport: () -> Unit,
         if (report.referencePower != null) item {
             SectionCard(
                 "Heart rate at ${Fmt.f0(report.referencePower)} W",
-                subtitle = "Modelled HR at a fixed power after 1 h, adjusted to 15 °C. Lower = fitter.",
+                subtitle = "Modelled HR at ${Fmt.f0(report.referencePower)} W (${report.referencePowerBasis ?: "a fixed power"}) after 1 h, adjusted to 15 °C. " +
+                    "The power stays fixed across your history, so a falling line = more aerobic fitness. Change it in Settings.",
             ) {
                 LineChart(
                     listOf(LineSeries("HR", report.hrAtReferencePower.inRange(), cc.s1, LineStyle.Dots)),

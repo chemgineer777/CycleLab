@@ -21,6 +21,12 @@ data class AthleteSettings(
     val rollingWindowDays: Int = 60,
     /** Used only when there is no power data to estimate from. */
     val fallbackFtp: Double = 200.0,
+    /** Rides left out of all analysis (still listed, marked as excluded, so they can be restored). */
+    val excludedRideIds: Set<String> = emptySet(),
+    /** Rides whose power data is wrong (bad calibration, glitches): analysed from heart rate only. */
+    val powerIgnoredRideIds: Set<String> = emptySet(),
+    /** Fixed power for the "heart rate at reference power" trend; null = about 65% of current FTP. */
+    val hrReferencePower: Double? = null,
     /** Time zone used to bucket rides into days. */
     val zoneId: String = java.time.ZoneId.systemDefault().id,
 )
@@ -60,6 +66,10 @@ data class RideRow(
     val ftpUsed: Double,
     val sessionType: SessionType,
     val powerZoneSec: List<Int>,
+    /** Left out of all analysis by the user. */
+    val excluded: Boolean = false,
+    /** Power data ignored by the user; the ride counts from heart rate only. */
+    val powerIgnored: Boolean = false,
 )
 
 @Serializable
@@ -150,6 +160,8 @@ data class FitnessReport(
     val efficiency: List<TrendPoint>,
     val efficiencyRolling: List<TrendPoint>,
     val referencePower: Double?,
+    /** Why this reference power, e.g. "≈65% of your FTP". */
+    val referencePowerBasis: String? = null,
     val hrAtReferencePower: List<TrendPoint>,
     val weekly: List<WeekRow>,
     val powerCurveRecent: Map<Int, Int>,

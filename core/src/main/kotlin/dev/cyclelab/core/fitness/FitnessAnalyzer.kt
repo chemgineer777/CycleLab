@@ -43,9 +43,14 @@ object FitnessAnalyzer {
             thresholdHrOverride = rawSettings.thresholdHrOverride?.takeIf { it in 60.0..240.0 },
             ftpHistory = rawSettings.ftpHistory.filter { it.ftp in 30.0..1000.0 },
             rollingWindowDays = rawSettings.rollingWindowDays.coerceIn(7, 730),
+            hrReferencePower = rawSettings.hrReferencePower?.takeIf { it in 50.0..600.0 },
         )
         val zone = ZoneId.of(settings.zoneId)
-        val rides = dedupeOverlapping(summaries.distinctBy { it.id }).sortedBy { it.startEpochSec }
+        // User choices: rides with bad power are analysed from HR only; excluded rides are left out
+        // of every calculation (but still listed, so they can be restored).
+        val unique = summaries.distinctBy { it.id }.map { if (it.id in settings.powerIgnoredRideIds) withoutPower(it) else it }
+        val excludedSummaries = unique.filter { it.id in settings.excludedRideIds }
+        val rides = dedupeOverlapping(unique.filter { it.id !in settings.excludedRideIds }).sortedBy { it.startEpochSec }
         // A ride belongs to the local day it was ridden on (device-recorded offset), so travelling -
         // or the phone changing zone - doesn't move history around. Older files without it use [zone].
         val days = rides.map { dayOf(it, zone) }
@@ -109,7 +114,7 @@ object FitnessAnalyzer {
         val efRolling = rollingMedian(efPoints, EF_ROLLING_DAYS, minPoints = 3, fromDay = days.firstOrNull() ?: endDay, toDay = endDay)
 
         // ---- Temperature & fatigue --------------------------------------------------------------
-        val refPower = referencePower(dated)
+        val (refPower, refBasis) = referencePower(dated, ftpAt(endDay), settings.hrReferencePower) ?: (null to null)
         val temperature = temperatureAnalysis(dated, refPower, ctlByDay)
         val hrAtRef = if (refPower == null) emptyList() else dated.mapNotNull { r ->
             val hr = hrAtReference(r, refPower) ?: return@mapNotNull null
@@ -184,7 +189,11 @@ object FitnessAnalyzer {
         return FitnessReport(
             generatedEpochSec = Instant.now().epochSecond,
             current = current,
-            rides = dated.map { it.toRow() },
+            rides = (dated.map { it.toRow(settings) } + excludedSummaries.map { s ->
+                val d = dayOf(s, zone)
+                DatedRide(d, ThresholdMetrics.compute(s, AthleteThresholds(ftp = ftpAt(d), thresholdHr = lthr, maxHr = maxHr, weightKg = weight)))
+                    .toRow(settings).copy(excluded = true)
+            }).sortedBy { it.startEpochSec },
             pmc = pmc,
             cpHistory = cpHistory,
             vo2MaxEstimate = vo2,
@@ -193,6 +202,7 @@ object FitnessAnalyzer {
             efficiency = efPoints,
             efficiencyRolling = efRolling,
             referencePower = refPower,
+            referencePowerBasis = refBasis,
             hrAtReferencePower = hrAtRef,
             weekly = weekly(dated),
             powerCurveRecent = recent,
@@ -384,11 +394,34 @@ object FitnessAnalyzer {
         }
     }
 
-    private fun referencePower(rides: List<DatedRide>): Double? {
-        val ps = rides.mapNotNull { r -> r.summary.hrModel?.takeIf { it.bpmPerWatt != null }?.meanPower }
-        if (ps.size < 3) return null
-        return (Stats.median(ps) / 10.0).roundToInt() * 10.0
+    /**
+     * The fixed power at which "heart rate at reference power" is tracked across your whole history
+     * (it must stay fixed: as you get fitter, HR at the same watts falls - that's the signal).
+     * Default: an aerobic power, ~65% of current FTP (mid zone 2), rounded to 5 W. If too few of your
+     * rides were ridden near it to model reliably, falls back to your typical steady-ride power.
+     */
+    private fun referencePower(rides: List<DatedRide>, ftp: Double, override: Double?): Pair<Double, String>? {
+        if (override != null) return override to "set in Settings"
+        fun modelPower(r: DatedRide) = r.summary.hrModel?.takeIf { it.bpmPerWatt != null }?.meanPower
+        if (rides.count { modelPower(it) != null } < 3) return null
+        // Judge by steady aerobic rides: hard interval sessions can average near any power.
+        // (Steadiness judged without FTP - smooth power, 40 min+ - since FTP is what we're scaling by.)
+        val steady = rides.filter { (it.metrics.variabilityIndex ?: 9.0) < 1.1 && it.summary.movingSec >= 2400 }
+        val ps = steady.mapNotNull(::modelPower).takeIf { it.size >= 3 } ?: rides.mapNotNull(::modelPower)
+        val aerobic = (0.65 * ftp / 5.0).roundToInt() * 5.0
+        val near = ps.count { kotlin.math.abs(it - aerobic) <= 60 }
+        if (near >= maxOf(3, ps.size / 4)) return aerobic to "≈65% of your FTP"
+        return (Stats.median(ps) / 10.0).roundToInt() * 10.0 to "your typical steady-ride power"
     }
+
+    /** The ride as if no power meter had been fitted: it still counts, from heart rate. */
+    fun withoutPower(s: RideSummary): RideSummary = s.copy(
+        hasPower = false, avgPower = null, normalizedPower = null, maxPower = null, workKj = null,
+        efficiencyFactor = null, decouplingPct = null, hrAtBest20Min = null, mmp = emptyMap(),
+        powerHist = emptyList(), powerHist30s = emptyList(), durability = emptyList(), hrModel = null,
+        fatigueSegments = s.fatigueSegments.map { it.copy(avgPower = null, normalizedPower = null, wattsPerBeat = null, cumulativeKj = null) },
+        deviceFtp = null,
+    )
 
     /** HR this ride's model predicts at [refPower] after 1 h, at the ride's own temperature. */
     private fun hrAtReference(r: DatedRide, refPower: Double): Double? {
@@ -505,7 +538,8 @@ object FitnessAnalyzer {
                 )
             }
 
-    private fun DatedRide.toRow() = RideRow(
+    private fun DatedRide.toRow(settings: AthleteSettings) = RideRow(
+        powerIgnored = summary.id in settings.powerIgnoredRideIds,
         id = summary.id,
         epochDay = day,
         startEpochSec = summary.startEpochSec,
