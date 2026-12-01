@@ -45,6 +45,12 @@ import kotlin.math.roundToInt
 
 private const val MAX_POINTS = 600
 
+private sealed interface RideLoad {
+    data object Loading : RideLoad
+    data object Missing : RideLoad
+    data class Loaded(val ride: Ride) : RideLoad
+}
+
 @Composable
 fun RideDetailScreen(
     id: String,
@@ -54,9 +60,15 @@ fun RideDetailScreen(
 ) {
     val row = report?.rides?.firstOrNull { it.id == id }
     if (row == null || summary == null) { Text("Ride not found", Modifier.padding(24.dp)); return }
-    val ride by produceState<Ride?>(null, id) { value = loadRide(id) }
+    // Loading, loaded, or the original FIT file is gone (summary-only ride).
+    val load by produceState<RideLoad>(RideLoad.Loading, id) { value = loadRide(id)?.let { RideLoad.Loaded(it) } ?: RideLoad.Missing }
+    val ride = (load as? RideLoad.Loaded)?.ride
     val cc = LocalChartColors.current
-    val minutes: (Double) -> String = { "${it.roundToInt()}′" }
+    val totalMin = summary.elapsedSec / 60.0
+    val stepMin = when { totalMin <= 90 -> 15; totalMin <= 180 -> 30; totalMin <= 360 -> 60; else -> 120 }
+    val timeTicks = (0..(totalMin / stepMin).toInt() + 1).map { (it * stepMin).toDouble() }
+    val minutes: (Double) -> String = { m -> if (stepMin >= 60) "${(m / 60).roundToInt()}h" else "${m.roundToInt()}′" }
+    val pending = when (load) { RideLoad.Loading -> "Loading…"; RideLoad.Missing -> "Original FIT file not available – re-import it to see this chart"; else -> null }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
@@ -83,21 +95,21 @@ fun RideDetailScreen(
         item {
             SectionCard("Power", subtitle = "30-second average") {
                 val r = ride
-                if (r == null) Explainer("Loading…")
+                if (r == null) Explainer(pending ?: "")
                 else r.streams.power?.let { p ->
                     LineChart(listOf(LineSeries("Power", downsample(r, PowerMath.rollingMean(p, 30)), cc.s1)),
-                        xLabel = minutes, tooltipY = { "${it.roundToInt()} W" }, includeZero = true)
+                        xLabel = minutes, xTicks = timeTicks, tooltipX = { Fmt.duration(it) }, tooltipY = { "${it.roundToInt()} W" }, includeZero = true)
                 } ?: Explainer("No power data")
             }
         }
         item {
             SectionCard("Heart rate") {
                 val r = ride
-                if (r == null) Explainer("Loading…")
+                if (r == null) Explainer(pending ?: "")
                 else r.streams.heartRate?.let { h ->
                     val d = DoubleArray(h.size) { h[it].toDouble() }
                     LineChart(listOf(LineSeries("HR", downsample(r, d).filter { it.y > 0 }, cc.s2)),
-                        xLabel = minutes, tooltipY = { "${it.roundToInt()} bpm" })
+                        xLabel = minutes, xTicks = timeTicks, tooltipX = { Fmt.duration(it) }, tooltipY = { "${it.roundToInt()} bpm" })
                 } ?: Explainer("No heart-rate data")
             }
         }
@@ -106,7 +118,7 @@ fun RideDetailScreen(
             SectionCard("Temperature", subtitle = "Device sensor - reads high in direct sun") {
                 val r = ride!!
                 LineChart(listOf(LineSeries("Temp", downsample(r, DoubleArray(temps.size) { temps[it].toDouble() }).filter { !it.y.isNaN() }, cc.s4)),
-                    xLabel = minutes, tooltipY = { "%.0f °C".format(it) })
+                    xLabel = minutes, xTicks = timeTicks, tooltipX = { Fmt.duration(it) }, tooltipY = { "%.0f °C".format(it) })
             }
         }
 
@@ -160,7 +172,7 @@ fun RideDetailScreen(
                         Canvas(Modifier.weight(1f).height(14.dp)) {
                             drawRoundRect(cc.sequential[i], Offset.Zero, Size(size.width * sec / maxZ, size.height), CornerRadius(4.dp.toPx()))
                         }
-                        Text("${sec / 60}′ · ${(100 * sec / total).roundToInt()}%", Modifier.width(78.dp).padding(start = 6.dp), style = MaterialTheme.typography.labelSmall)
+                        Text("${Fmt.durationSec(sec)} · ${(100 * sec / total).roundToInt()}%", Modifier.width(78.dp).padding(start = 6.dp), style = MaterialTheme.typography.labelSmall)
                     }
                 }
             }
@@ -170,8 +182,9 @@ fun RideDetailScreen(
                 fun pts(m: Map<Int, Int>) = m.entries.sortedBy { it.key }.map { ChartPoint(log10(it.key.toDouble()), it.value.toDouble()) }
                 LineChart(
                     listOf(
-                        LineSeries("This ride", pts(summary.mmp), cc.s1),
+                        // All-time first so "This ride" draws on top when they coincide.
                         LineSeries("All time", pts(report.powerCurveAllTime.filterKeys { it <= (summary.mmp.keys.maxOrNull() ?: 0) }), cc.s3, LineStyle.Dashed),
+                        LineSeries("This ride", pts(summary.mmp), cc.s1),
                     ),
                     xLabel = { Fmt.durationSec(10.0.pow(it).roundToInt()) }, tooltipY = { "${it.roundToInt()} W" },
                     xTicks = listOf(5, 60, 300, 1200, 3600).map { log10(it.toDouble()) },

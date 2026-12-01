@@ -70,9 +70,11 @@ fun StatRow(vararg tiles: Triple<String, String, String?>) {
 @Composable
 fun KeyValue(label: String, value: String, note: String? = null) {
     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        // Fixed split so a long value wraps in its own column instead of squeezing the label to nothing.
         Row(Modifier.fillMaxWidth()) {
-            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(value, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+            Text(label, Modifier.weight(0.42f).padding(end = 8.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(value, Modifier.weight(0.58f), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium,
+                textAlign = androidx.compose.ui.text.style.TextAlign.End)
         }
         if (note != null) Text(note, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
@@ -127,6 +129,9 @@ object Fmt {
     fun f0(v: Double?) = v?.let { "%.0f".format(it) } ?: "–"
     fun f1(v: Double?) = v?.let { "%.1f".format(it) } ?: "–"
     fun f2(v: Double?) = v?.let { "%.2f".format(it) } ?: "–"
-    fun signed(v: Double?, decimals: Int = 1) = v?.let { (if (it >= 0) "+" else "") + "%.${decimals}f".format(it) } ?: "–"
+    fun signed(v: Double?, decimals: Int = 1) = v?.let {
+        val x = if (kotlin.math.abs(it) < 0.5 * Math.pow(10.0, -decimals.toDouble())) 0.0 else it // no "-0.0"
+        (if (x >= 0) "+" else "") + "%.${decimals}f".format(x)
+    } ?: "–"
     fun pct(v: Double?) = v?.let { signed(it) + "%" } ?: "–"
 }

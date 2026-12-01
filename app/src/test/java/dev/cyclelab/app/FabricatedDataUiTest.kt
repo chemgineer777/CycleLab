@@ -352,18 +352,26 @@ object Shots {
         val step = if (ticks.size > 1) ticks[1] - ticks[0] else 1.0
         val decimals = when { step >= 1 -> 0; step >= 0.1 -> 1; else -> 2 }
         val f = fmt ?: { v: Double -> "%.${decimals}f".format(v) }
-        return ticks.map(f)
+        return ticks.map(dev.cyclelab.app.ui.charts.distinctLabels(ticks, f))
     }
 
-    fun xTickLabels(xs: List<Double>, fmt: (Double) -> String, fixed: List<Double>? = null): List<String> {
+    /** Mirrors LineChart: date axes use calendar ticks; consecutive identical labels are skipped. */
+    fun xTickLabels(xs: List<Double>, fmt: (Double) -> String, fixed: List<Double>? = null, dateAxis: Boolean = false): List<String> {
         if (xs.isEmpty()) return emptyList()
         val xMin = xs.min(); val xMax = xs.max().let { if (it == xMin) xMin + 1 else it }
-        return (fixed ?: niceTicks(xMin, xMax)).filter { it in xMin..xMax }.map(fmt)
+        val dates = if (dateAxis) dev.cyclelab.app.ui.charts.dateTicks(xMin.toLong(), xMax.toLong()) else null
+        val f = dates?.second ?: fmt
+        val drawn = ArrayList<String>()
+        for (t in (dates?.first ?: fixed ?: niceTicks(xMin, xMax)).filter { it in xMin..xMax }) {
+            val l = f(t); if (l != drawn.lastOrNull()) drawn += l
+        }
+        return drawn
     }
 
     fun stackedTickLabels(totals: List<Double>, fmt: (Double) -> String): List<String> {
         val maxTotal = totals.maxOrNull()?.takeIf { it > 0 } ?: 1.0
-        return niceTicks(0.0, maxTotal * 1.05).map { fmt(it).removeSuffix(".0") }
+        val ticks = niceTicks(0.0, maxTotal * 1.05)
+        return ticks.map(dev.cyclelab.app.ui.charts.distinctLabels(ticks, fmt))
     }
 
     fun dupes(labels: List<String>): List<String> = labels.groupBy { it }.filter { it.value.size > 1 }.keys.toList()
@@ -675,29 +683,30 @@ class FabricatedDataUiTestCharts {
             val r = ds.report
             val from = today - 365
             val pmc = r.pmc.filter { it.epochDay >= from }
-            check("$name Trends PMC x (1Y)", Shots.xTickLabels(pmc.map { it.epochDay.toDouble() }, dateLabel))
-            check("$name Trends PMC x (All)", Shots.xTickLabels(r.pmc.map { it.epochDay.toDouble() }, dateLabel))
+            check("$name Trends PMC x (1Y)", Shots.xTickLabels(pmc.map { it.epochDay.toDouble() }, dateLabel, dateAxis = true))
+            check("$name Trends PMC x (All)", Shots.xTickLabels(r.pmc.map { it.epochDay.toDouble() }, dateLabel, dateAxis = true))
             val cp = r.cpHistory.filter { it.epochDay >= from }
-            check("$name Trends eFTP x", Shots.xTickLabels(cp.map { it.epochDay.toDouble() }, dateLabel))
+            check("$name Trends eFTP x", Shots.xTickLabels(cp.map { it.epochDay.toDouble() }, dateLabel, dateAxis = true))
             check("$name Trends eFTP y", Shots.yTickLabels(cp.map { it.eftp }, null))
             val vo2 = (r.vo2MaxEstimate + r.deviceVo2Max).filter { it.epochDay >= from }
             check("$name Trends VO2 y", Shots.yTickLabels(vo2.map { it.value }, { "%.0f".format(it) }))
-            check("$name Trends VO2 x", Shots.xTickLabels(vo2.map { it.epochDay.toDouble() }, dateLabel))
+            check("$name Trends VO2 x", Shots.xTickLabels(vo2.map { it.epochDay.toDouble() }, dateLabel, dateAxis = true))
             val ef = (r.efficiency + r.efficiencyRolling).filter { it.epochDay >= from }
             check("$name Trends EF y", Shots.yTickLabels(ef.map { it.value }, { "%.2f".format(it) }, minSpan = 0.2))
-            check("$name Trends EF x", Shots.xTickLabels(ef.map { it.epochDay.toDouble() }, dateLabel))
+            check("$name Trends EF x", Shots.xTickLabels(ef.map { it.epochDay.toDouble() }, dateLabel, dateAxis = true))
             val hr = r.hrAtReferencePower.filter { it.epochDay >= from }
             check("$name Trends HR@ref y", Shots.yTickLabels(hr.map { it.value }, null, minSpan = 10.0))
             val weeks = r.weekly.filter { it.weekStartEpochDay >= from }.takeLast(52)
             check("$name Trends weekly hours y", Shots.stackedTickLabels(weeks.map { it.powerZoneHours.sum() }) { "%.1f h".format(it) })
-            if (weeks.isNotEmpty() && weeks.all { it.powerZoneHours.sum() == 0.0 })
+            val hasPower = r.rides.any { it.normalizedPower != null } // power cards are hidden otherwise
+            if (hasPower && weeks.isNotEmpty() && weeks.all { it.powerZoneHours.sum() == 0.0 })
                 problems += "[chart] $name Trends 'Weekly hours by power zone': every bar is 0 h (no power data) - chart is an empty grid with no explanation"
             val drift = r.fatigue.driftTrend
-            if (drift.size >= 3) check("$name Insights drift x", Shots.xTickLabels(drift.map { it.epochDay.toDouble() }, dateLabel))
+            if (drift.size >= 3) check("$name Insights drift x", Shots.xTickLabels(drift.map { it.epochDay.toDouble() }, dateLabel, dateAxis = true))
             val s = ds.summaries[ds.detailId]!!
             val fade = s.fatigueSegments.mapNotNull { it.wattsPerBeat }
             if (s.fatigueSegments.size >= 2) check("$name RideDetail fade y", Shots.yTickLabels(fade, { "%.2f".format(it) }))
-            if (r.powerCurveAllTime.isEmpty() && r.powerCurveRecent.isEmpty())
+            if (hasPower && r.powerCurveAllTime.isEmpty() && r.powerCurveRecent.isEmpty())
                 problems += "[chart] $name Trends 'Power curve': no power data - shows 'Not enough data yet' (misleading for HR-only riders)"
         }
         problems.forEach(Shots::finding)

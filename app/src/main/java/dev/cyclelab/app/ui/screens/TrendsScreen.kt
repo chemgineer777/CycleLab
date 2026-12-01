@@ -55,6 +55,7 @@ fun TrendsScreen(report: FitnessReport?, loading: Boolean, onImport: () -> Unit,
     fun List<TrendPoint>.inRange() = filter { it.epochDay >= from }.map { ChartPoint(it.epochDay.toDouble(), it.value) }
     val cc = LocalChartColors.current
     val c = report.current
+    val hasPower = report.rides.any { it.normalizedPower != null }
     val dateLabel: (Double) -> String = { Fmt.month(it.toLong()) }
     val dateTip: (Double) -> String = { Fmt.fullDate(it.toLong()) }
 
@@ -65,11 +66,13 @@ fun TrendsScreen(report: FitnessReport?, loading: Boolean, onImport: () -> Unit,
     ) {
         item {
             StatRow(
-                Triple("FTP", "${Fmt.f0(c.ftp)} W", c.weightKg?.let { "%.2f W/kg".format(c.ftp / it) } ?: c.ftpSource.substringBefore(":")),
+                if (hasPower) Triple("FTP", "${Fmt.f0(c.ftp)} W", c.weightKg?.let { "%.2f W/kg".format(c.ftp / it) } ?: c.ftpSource.substringBefore(":"))
+                else Triple("FTP", "–", "no power data"),
                 Triple("VO2max", Fmt.f1(c.vo2MaxEstimate ?: c.deviceVo2Max), when {
                     c.vo2MaxEstimate != null && c.deviceVo2Max != null -> "Garmin: ${Fmt.f0(c.deviceVo2Max)}"
                     c.vo2MaxEstimate != null -> "from 5-min power"
                     c.deviceVo2Max != null -> "Garmin estimate"
+                    !hasPower -> "needs a power meter"
                     else -> "set weight in Settings"
                 }),
             )
@@ -81,6 +84,9 @@ fun TrendsScreen(report: FitnessReport?, loading: Boolean, onImport: () -> Unit,
             )
         }
         item { RangeChips(range) { range = it } }
+        if (!hasPower) item {
+            SectionCard("No power data", subtitle = "These rides have heart rate but no power meter, so FTP, power curve, zones and VO2max estimates are hidden. Fitness, fatigue and form use heart-rate stress (hrTSS).") {}
+        }
 
         item {
             SectionCard("Fitness, fatigue & form", subtitle = "Training-stress balance (TSS/day). Rising CTL = building fitness; TSB well below 0 = deep fatigue.") {
@@ -91,15 +97,15 @@ fun TrendsScreen(report: FitnessReport?, loading: Boolean, onImport: () -> Unit,
                         LineSeries("Fatigue (ATL)", pmc.map { ChartPoint(it.epochDay.toDouble(), it.atl) }, cc.s2),
                         LineSeries("Form (TSB)", pmc.map { ChartPoint(it.epochDay.toDouble(), it.tsb) }, cc.s3, LineStyle.Dashed),
                     ),
-                    xLabel = dateLabel, tooltipX = dateTip, referenceY = 0.0, height = 200.dp,
+                    xLabel = dateLabel, tooltipX = dateTip, dateAxis = true, referenceY = 0.0, height = 200.dp,
                 )
             }
         }
-        item {
+        if (hasPower) item {
             SectionCard("Estimated FTP", subtitle = "Critical power fitted to your best 3–30 min efforts in a rolling window. It only moves when you ride hard - set FTP manually in Settings if it looks low.") {
                 LineChart(
                     listOf(LineSeries("eFTP", report.cpHistory.filter { it.epochDay >= from }.map { ChartPoint(it.epochDay.toDouble(), it.eftp) }, cc.s1)),
-                    xLabel = dateLabel, tooltipX = dateTip, tooltipY = { "${it.roundToInt()} W" },
+                    xLabel = dateLabel, tooltipX = dateTip, dateAxis = true, breakGapX = 28.0, tooltipY = { "${it.roundToInt()} W" },
                 )
                 if (c.cp != null && !c.cp!!.isNaN()) Explainer("Now: CP ${Fmt.f0(c.cp)} W, W′ ${Fmt.f1(c.wPrimeJ?.div(1000))} kJ (your anaerobic reserve above CP).")
             }
@@ -110,7 +116,7 @@ fun TrendsScreen(report: FitnessReport?, loading: Boolean, onImport: () -> Unit,
                     if (report.vo2MaxEstimate.isNotEmpty()) add(LineSeries("From 5-min power", report.vo2MaxEstimate.inRange(), cc.s1))
                     if (report.deviceVo2Max.isNotEmpty()) add(LineSeries("Garmin", report.deviceVo2Max.inRange(), cc.s2, LineStyle.Dots))
                 }
-                LineChart(series, xLabel = dateLabel, tooltipX = dateTip, yLabel = { "%.0f".format(it) }, tooltipY = { "%.1f".format(it) })
+                LineChart(series, xLabel = dateLabel, tooltipX = dateTip, dateAxis = true, breakGapX = 28.0, yLabel = { "%.0f".format(it) }, tooltipY = { "%.1f".format(it) })
                 if (c.weightKg == null) Explainer("Add your weight in Settings to get the power-based estimate.")
             }
         }
@@ -121,7 +127,7 @@ fun TrendsScreen(report: FitnessReport?, loading: Boolean, onImport: () -> Unit,
                         LineSeries("Steady rides", report.efficiency.inRange(), cc.s1, LineStyle.Dots),
                         LineSeries("28-day median", report.efficiencyRolling.inRange(), cc.s2),
                     ),
-                    xLabel = dateLabel, tooltipX = dateTip, yLabel = { "%.2f".format(it) }, minSpan = 0.2,
+                    xLabel = dateLabel, tooltipX = dateTip, dateAxis = true, breakGapX = 28.0, yLabel = { "%.2f".format(it) }, minSpan = 0.2,
                 )
             }
         }
@@ -132,12 +138,12 @@ fun TrendsScreen(report: FitnessReport?, loading: Boolean, onImport: () -> Unit,
             ) {
                 LineChart(
                     listOf(LineSeries("HR", report.hrAtReferencePower.inRange(), cc.s1, LineStyle.Dots)),
-                    xLabel = dateLabel, tooltipX = dateTip, tooltipY = { "%.1f bpm".format(it) }, minSpan = 10.0,
+                    xLabel = dateLabel, tooltipX = dateTip, dateAxis = true, breakGapX = 28.0, tooltipY = { "%.1f bpm".format(it) }, minSpan = 10.0,
                 )
             }
         }
-        item { PowerCurveCard(report) }
-        item {
+        if (hasPower) item { PowerCurveCard(report) }
+        if (hasPower) item {
             SectionCard("Weekly hours by power zone") {
                 val weeks = report.weekly.filter { it.weekStartEpochDay >= from }.takeLast(52)
                 StackedBarChart(

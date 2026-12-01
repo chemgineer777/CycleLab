@@ -64,10 +64,13 @@ fun InsightsScreen(report: FitnessReport?) {
             }
             val m = ins.markers[markerIdx.coerceIn(0, ins.markers.lastIndex)]
             item {
-                SectionCard("Training vs ${m.marker} change", subtitle = "${m.description}. Spearman ρ across ${m.windows} blocks; blue = more of this went with bigger gains.") {
+                SectionCard("Training vs ${m.marker} change", subtitle = "${m.description}, measured a week after each block (adaptation lag). Spearman ρ across ${m.windows} blocks; blue = more of this went with bigger gains.") {
                     if (m.correlations.isEmpty()) Explainer("Need at least 8 four-week blocks with this marker - keep riding!")
                     else {
-                        DivergingBars(m.correlations.take(10).map { it.feature to it.spearman }, 1.0, { "%.2f".format(it) })
+                        val shown = m.correlations.take(10)
+                        DivergingBars(shown.map { it.feature to it.spearman }, 1.0, { "%.2f".format(it) },
+                            muted = shown.indices.filter { !shown[it].significant }.toSet())
+                        Explainer("Faded bars aren't statistically significant once overlapping blocks are accounted for (≈${maxOf(3, m.windows / 4)} independent blocks).")
                         Spacer(Modifier.height(10.dp))
                         TableRow(listOf("Feature", "Top ⅓", "Bottom ⅓"), header = true)
                         m.correlations.take(6).forEach { TableRow(listOf(it.feature, Fmt.pct(it.responseTopThirdPct), Fmt.pct(it.responseBottomThirdPct))) }
@@ -78,7 +81,9 @@ fun InsightsScreen(report: FitnessReport?) {
             if (m.sessionTypes.isNotEmpty()) item {
                 SectionCard("After each session type", subtitle = "${m.marker} change over the next ${m.horizonDays} days, relative to your typical ${m.horizonDays}-day change (${Fmt.pct(m.baselineResponsePct)})") {
                     val maxAbs = m.sessionTypes.maxOf { abs(it.liftPct) }.coerceAtLeast(0.5)
-                    DivergingBars(m.sessionTypes.map { "${it.type.label} (${it.sessions})" to it.liftPct }, maxAbs, { Fmt.pct(it) })
+                    DivergingBars(m.sessionTypes.map { "${it.type.label} (${it.sessions})" to it.liftPct }, maxAbs, { Fmt.pct(it) },
+                        muted = m.sessionTypes.indices.filter { !m.sessionTypes[it].significant }.toSet())
+                    Explainer("Faded = within the noise of your normal month-to-month variation.")
                 }
             }
             if (m.multivariate.isNotEmpty()) item {
@@ -110,7 +115,7 @@ fun InsightsScreen(report: FitnessReport?) {
                     Spacer(Modifier.height(8.dp))
                     Text("Drift per ride over time (lower = more durable)", style = MaterialTheme.typography.labelMedium)
                     LineChart(listOf(LineSeries("Drift", f.driftTrend.map { ChartPoint(it.epochDay.toDouble(), it.value) }, cc.s1, LineStyle.Dots)),
-                        xLabel = { Fmt.month(it.toLong()) }, tooltipX = { Fmt.fullDate(it.toLong()) }, tooltipY = { "%.1f bpm/h".format(it) }, height = 150.dp)
+                        xLabel = { Fmt.month(it.toLong()) }, tooltipX = { Fmt.fullDate(it.toLong()) }, tooltipY = { "%.1f bpm/h".format(it) }, height = 150.dp, dateAxis = true)
                 }
             }
         }

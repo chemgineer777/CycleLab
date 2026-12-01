@@ -90,11 +90,18 @@ desktop/web version).
 Requirements: JDK 17+ and the Android SDK (Android Studio installs it).
 
 ```bash
-./gradlew :core:test                 # engine tests (synthetic physiology + real FIT round-trips)
+./gradlew :core:test                 # 102 engine tests: known-truth physiology, FIT edge cases, sync vs a fake server
 ./gradlew :app:assembleDebug         # app/build/outputs/apk/debug/app-debug.apk
 ./gradlew :app:assembleRelease       # minified, signed with the debug key for sideloading
-./gradlew :app:testDebugUnitTest     # renders screenshots of every screen to app/build/screenshots
+./gradlew :app:testDebugUnitTest     # 100 UI tests; renders every screen to app/build/screenshots
+tools/fake-icu/e2e.sh                # CLI sync end-to-end against a fake intervals.icu server
 ```
+
+The test suites use fabricated data with known answers: a simulated rider whose FTP, cardiac
+drift and heat response are set, seasons where a particular kind of training drives the gains
+(the insights must find it) and random seasons (they must stay quiet), plus hostile inputs —
+truncated/corrupt files, sensor dropouts, HR spikes, rate limits, HTML error pages, failing
+downloads. If Robolectric can't download its Android image, pass `-ProboDir=<folder with the jar>`.
 
 Or open the folder in Android Studio and press Run. Without an Android SDK configured, the build
 skips `:app` and still builds `core` and `cli`.

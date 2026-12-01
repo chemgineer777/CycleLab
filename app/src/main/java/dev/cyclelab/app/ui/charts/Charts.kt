@@ -72,7 +72,9 @@ fun niceTicks(lo: Double, hi: Double, target: Int = 4): List<Double> {
     val mag = 10.0.pow(floor(log10(raw)))
     val step = listOf(1.0, 2.0, 2.5, 5.0, 10.0).map { it * mag }.first { it >= raw }
     val start = ceil(lo / step) * step
-    return generateSequence(start) { it + step }.takeWhile { it <= hi + step * 1e-6 }.toList()
+    return generateSequence(start) { it + step }.takeWhile { it <= hi + step * 1e-6 }
+        .map { if (abs(it) < step * 1e-9) 0.0 else it } // no "-0"
+        .toList()
 }
 
 private const val PAD_TOP = 10f
@@ -95,9 +97,15 @@ fun LineChart(
     referenceY: Double? = null,
     /** Smallest y range to show, so tiny noise isn't magnified into apparent signal. */
     minSpan: Double = 0.0,
+    /** x values are epoch days: pick calendar-aligned ticks and labels from the visible range. */
+    dateAxis: Boolean = false,
+    /** Don't draw a line across x gaps larger than this (e.g. a months-long break in riding). */
+    breakGapX: Double? = null,
 ) {
     val cc = LocalChartColors.current
     val tm = rememberTextMeasurer()
+    // Non-finite values can't be plotted; drop them rather than blank the whole chart.
+    val series = series.map { s -> s.copy(points = s.points.filter { it.x.isFinite() && it.y.isFinite() }) }
     var selX by remember(series) { mutableStateOf<Float?>(null) }
     val all = series.flatMap { it.points }
     if (all.isEmpty()) { EmptyChart(height); return }
@@ -114,9 +122,11 @@ fun LineChart(
     // Default labels carry as many decimals as the tick step needs (so a narrow range never repeats "134").
     val step = if (yTicks.size > 1) yTicks[1] - yTicks[0] else 1.0
     val decimals = when { step >= 1 -> 0; step >= 0.1 -> 1; else -> 2 }
-    val yLabel: (Double) -> String = yLabel ?: { "%.${decimals}f".format(it) }
+    val yLabel: (Double) -> String = distinctLabels(yTicks, yLabel ?: { "%.${decimals}f".format(it) })
     val tooltipY: (Double) -> String = tooltipY ?: { "%.${decimals + 1}f".format(it) }
-    val xs = xTicks ?: niceTicks(xMin, xMax)
+    val dates = if (dateAxis) dateTicks(xMin.toLong(), xMax.toLong()) else null
+    val xs = dates?.first ?: xTicks ?: niceTicks(xMin, xMax)
+    val xLabel: (Double) -> String = dates?.second ?: xLabel
     val labelStyle = TextStyle(fontSize = 10.sp, color = cc.textSecondary)
 
     Column(modifier) {
@@ -145,13 +155,17 @@ fun LineChart(
             }
             drawLine(cc.axis, Offset(left, bottom), Offset(right, bottom), strokeWidth = 1f)
             var lastLabelEnd = -1f
+            var lastText: String? = null
             for (t in xs) {
                 if (t < xMin || t > xMax) continue
-                val l = tm.measure(xLabel(t), labelStyle)
+                val text = xLabel(t)
+                if (text == lastText) continue // never repeat a label
+                val l = tm.measure(text, labelStyle)
                 val x = (px(t) - l.size.width / 2f).coerceIn(left, right - l.size.width)
                 if (x > lastLabelEnd + 6f) {
                     drawText(l, topLeft = Offset(x, bottom + 4f))
                     lastLabelEnd = x + l.size.width
+                    lastText = text
                 }
             }
             referenceY?.let {
@@ -168,7 +182,10 @@ fun LineChart(
                     }
                     else -> {
                         val path = Path()
-                        s.points.forEachIndexed { i, p -> if (i == 0) path.moveTo(px(p.x), py(p.y)) else path.lineTo(px(p.x), py(p.y)) }
+                        s.points.forEachIndexed { i, p ->
+                            val gap = i > 0 && breakGapX != null && p.x - s.points[i - 1].x > breakGapX
+                            if (i == 0 || gap) path.moveTo(px(p.x), py(p.y)) else path.lineTo(px(p.x), py(p.y))
+                        }
                         drawPath(path, s.color, style = Stroke(
                             width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round,
                             pathEffect = if (s.style == LineStyle.Dashed) PathEffect.dashPathEffect(floatArrayOf(10f, 8f)) else null,
@@ -184,7 +201,7 @@ fun LineChart(
             val nearestX = all.minByOrNull { abs(it.x - targetX) }?.x ?: return@Canvas
             val cx = px(nearestX)
             drawLine(cc.axis, Offset(cx, PAD_TOP), Offset(cx, bottom), strokeWidth = 1.5f)
-            val tol = (xMax - xMin) * 0.02
+            val tol = maxOf((xMax - xMin) * 0.02, 1e-9)
             val rows = series.mapNotNull { s ->
                 val p = s.points.minByOrNull { abs(it.x - nearestX) }?.takeIf { abs(it.x - nearestX) <= tol } ?: return@mapNotNull null
                 drawCircle(cc.surface, 5.dp.toPx(), Offset(px(p.x), py(p.y)))
@@ -281,9 +298,10 @@ fun StackedBarChart(
             val bottom = size.height - tm.measure("0", labelStyle).size.height - 6f
             val right = size.width
             fun py(v: Double) = (bottom - v / top * (bottom - PAD_TOP)).toFloat()
+            val tickLabel = distinctLabels(ticks, valueFormat)
             for (t in ticks) {
                 drawLine(cc.grid, Offset(left, py(t)), Offset(right, py(t)), 1f)
-                val l = tm.measure(valueFormat(t).removeSuffix(".0"), labelStyle)
+                val l = tm.measure(tickLabel(t), labelStyle)
                 drawText(l, topLeft = Offset(left - 6f - l.size.width, py(t) - l.size.height / 2f))
             }
             val slot = (right - left) / bars.size
@@ -323,22 +341,71 @@ fun DivergingBars(
     maxAbs: Double,
     format: (Double) -> String,
     modifier: Modifier = Modifier,
+    /** Items to draw faded (e.g. not statistically significant). */
+    muted: Set<Int> = emptySet(),
 ) {
     val cc = LocalChartColors.current
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        items.forEach { (label, v) ->
+        items.forEachIndexed { i, (label, v) ->
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(label, Modifier.weight(1.3f), style = MaterialTheme.typography.bodySmall, maxLines = 2)
+                Text(label, Modifier.weight(1.3f), style = MaterialTheme.typography.bodySmall, maxLines = 2,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 Canvas(Modifier.weight(1f).height(14.dp)) {
                     val mid = size.width / 2
-                    val w = (abs(v) / maxAbs).coerceAtMost(1.0).toFloat() * mid
-                    val color = if (v >= 0) cc.positive else cc.negative
+                    val w = (abs(v) / maxAbs).coerceIn(0.0, 1.0).toFloat() * mid
+                    val color = (if (v >= 0) cc.positive else cc.negative).let { if (i in muted) it.copy(alpha = 0.3f) else it }
                     val x = if (v >= 0) mid else mid - w
                     drawRoundRect(color, Offset(x, 2f), Size(max(w, 2f), size.height - 4f), CornerRadius(4.dp.toPx()))
                     drawLine(cc.axis, Offset(mid, 0f), Offset(mid, size.height), 1.5f)
                 }
-                Text(format(v), Modifier.width(52.dp).padding(start = 6.dp), style = MaterialTheme.typography.labelSmall)
+                Text(format(v), Modifier.width(64.dp).padding(start = 6.dp), style = MaterialTheme.typography.labelSmall, maxLines = 1)
             }
         }
     }
+}
+
+/** If [fmt] maps different ticks to the same text, use plain numbers with enough decimals instead. */
+fun distinctLabels(ticks: List<Double>, fmt: (Double) -> String): (Double) -> String {
+    if (ticks.map(fmt).distinct().size == ticks.size) return fmt
+    for (d in 1..3) {
+        val f: (Double) -> String = { "%.${d}f".format(it) }
+        if (ticks.map(f).distinct().size == ticks.size) return f
+    }
+    return { "%.4f".format(it) }
+}
+
+/** Calendar-aligned ticks for an epoch-day axis, with labels that can't be misread. */
+fun dateTicks(minDay: Long, maxDay: Long): Pair<List<Double>, (Double) -> String> {
+    val loc = java.util.Locale.getDefault()
+    val dayMonth = java.time.format.DateTimeFormatter.ofPattern("d MMM", loc)
+    val monthYear = java.time.format.DateTimeFormatter.ofPattern("MMM yyyy", loc)
+    val month = java.time.format.DateTimeFormatter.ofPattern("MMM", loc)
+    val a = java.time.LocalDate.ofEpochDay(minDay)
+    val b = java.time.LocalDate.ofEpochDay(maxOf(maxDay, minDay + 1))
+    val span = b.toEpochDay() - a.toEpochDay()
+    val ticks = ArrayList<java.time.LocalDate>()
+    val label: (java.time.LocalDate) -> String
+    when {
+        span <= 120 -> {
+            val step = maxOf(1L, kotlin.math.ceil(span / 4.0).toLong()).let { if (it > 7) (it + 6) / 7 * 7 else it }
+            var d = if (step >= 7) a.with(java.time.temporal.TemporalAdjusters.nextOrSame(java.time.DayOfWeek.MONDAY)) else a
+            while (!d.isAfter(b)) { ticks += d; d = d.plusDays(step) }
+            label = { it.format(dayMonth) }
+        }
+        span <= 800 -> {
+            val months = span / 30.0
+            val step = maxOf(1, kotlin.math.ceil(months / 5).toInt())
+            var d = a.withDayOfMonth(1).plusMonths(1)
+            while (!d.isAfter(b)) { ticks += d; d = d.plusMonths(step.toLong()) }
+            // Year on the first tick and on each January; otherwise just the month.
+            label = { if (it == ticks.firstOrNull() || it.monthValue == 1) it.format(monthYear) else it.format(month) }
+        }
+        else -> {
+            val step = maxOf(1, kotlin.math.ceil(span / 365.0 / 5).toInt())
+            var d = a.withDayOfYear(1).plusYears(1)
+            while (!d.isAfter(b)) { ticks += d; d = d.plusYears(step.toLong()) }
+            label = { it.year.toString() }
+        }
+    }
+    return ticks.map { it.toEpochDay().toDouble() } to { x: Double -> label(java.time.LocalDate.ofEpochDay(x.toLong())) }
 }
