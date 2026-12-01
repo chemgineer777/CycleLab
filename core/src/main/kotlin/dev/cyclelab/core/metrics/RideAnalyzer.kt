@@ -41,7 +41,7 @@ object RideAnalyzer {
             maxPower = p?.max(),
             workKj = p?.let { it.sumOf { w -> w.toLong() } / 1000.0 },
             avgHr = avgHr,
-            maxHr = hr?.max(),
+            maxHr = hr?.let { sustainedMaxHr(it) },
             avgCadence = s.cadence?.filter { it > 0 }?.takeIf { it.isNotEmpty() }?.average(),
             avgTempC = temps.takeIf { it.isNotEmpty() }?.average(),
             minTempC = temps.minOrNull(),
@@ -74,6 +74,17 @@ object RideAnalyzer {
         return if (hrs.size >= duration * 0.8) hrs.average() else null
     }
 
+    /** Highest 5-second average HR: 1-2 s strap spikes (static, cadence lock) don't count. */
+    fun sustainedMaxHr(hr: IntArray): Int? {
+        var best = 0.0
+        for (i in 4 until hr.size) {
+            var s = 0; var ok = true
+            for (k in i - 4..i) { if (hr[k] <= 0) { ok = false; break }; s += hr[k] }
+            if (ok && s / 5.0 > best) best = s / 5.0
+        }
+        return if (best > 0) Math.round(best).toInt() else hr.filter { it > 0 }.maxOrNull()
+    }
+
     private fun hrHistogram(hr: IntArray): List<Int> {
         val h = IntArray(231)
         for (v in hr) if (v > 0) h[v.coerceAtMost(230)]++
@@ -85,7 +96,8 @@ object RideAnalyzer {
      * Positive = HR drifted up relative to power in the second half.
      */
     fun decoupling(p: IntArray, hr: IntArray): Double? {
-        val start = if (p.size > 2 * WARMUP_SEC + 1200) WARMUP_SEC else 0
+        // Skip the warm-up when there's still >= 40 min left; otherwise use the whole ride.
+        val start = if (p.size - WARMUP_SEC >= 2400) WARMUP_SEC else 0
         val len = p.size - start
         if (len < 2400) return null
         val mid = start + len / 2
@@ -200,7 +212,10 @@ object RideAnalyzer {
         if (hoursRange < 0.3) return null
 
         val usePower = powerSd >= 15.0
-        val useTemp = withTemps && tempRange >= 3.0
+        // Temperature that rises in lockstep with time (a ride into the afternoon) can't be told
+        // apart from drift: fitting both gives huge opposite-signed nonsense. Keep drift only.
+        val tempTimeCorr = if (withTemps) Stats.pearson(blocks.map { it.temp!! }, blocks.map { it.hours }) else Double.NaN
+        val useTemp = withTemps && tempRange >= 3.0 && !(kotlin.math.abs(tempTimeCorr) > 0.9)
         val rows = blocks.map { bl ->
             val r = ArrayList<Double>(3)
             if (usePower) r += bl.power

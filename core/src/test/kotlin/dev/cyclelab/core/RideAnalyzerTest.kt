@@ -48,10 +48,10 @@ class RideAnalyzerTest {
         val m = RideAnalyzer.summarize(ride).hrModel
         assertNotNull(m)
         assertEquals(0.38, m.bpmPerWatt!!, 0.04)
-        // Time and temperature rise together in this ride, so they are partly confounded -
-        // the sum of their effects is well determined even if the split is noisier.
-        val combinedPerHour = m.bpmPerHour + m.bpmPerDegC!! * (14.0 / 3.0)
-        assertEquals(4.0 + 0.6 * 14.0 / 3.0, combinedPerHour, 0.6)
+        // Temperature rises in lockstep with time here, so heat and drift can't be separated within
+        // this ride: the model drops the heat term and drift carries the combined effect.
+        kotlin.test.assertNull(m.bpmPerDegC)
+        assertEquals(4.0 + 0.6 * 14.0 / 3.0, m.bpmPerHour, 0.6)
         assertTrue(m.r2 > 0.9)
     }
 

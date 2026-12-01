@@ -19,7 +19,7 @@ object TextReport {
         val c = r.current
         h2("Where you are now")
         line("FTP", "${c.ftp.f0()} W  (${c.ftpSource})" + (c.weightKg?.let { "  = ${(c.ftp / it).f2()} W/kg" } ?: ""))
-        if (c.cp != null && !c.cp.isNaN()) line("Critical power", "${c.cp.f0()} W, W′ ${(c.wPrimeJ!! / 1000).f1()} kJ")
+        if (c.cp != null && c.wPrimeJ != null) line("Critical power", "${c.cp.f0()} W, W′ ${(c.wPrimeJ / 1000).f1()} kJ")
         c.vo2MaxEstimate?.let { line("VO2max (from 5-min power)", "${it.f1()} ml/kg/min") }
         c.deviceVo2Max?.let { line("VO2max (Garmin)", "${it.f1()} ml/kg/min") }
         c.thresholdHr?.let { line("Threshold HR", "${it.f0()} bpm  (${c.thresholdHrSource})") }

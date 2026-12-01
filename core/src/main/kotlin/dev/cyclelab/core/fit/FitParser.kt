@@ -6,6 +6,7 @@ import com.garmin.fit.MaxMetDataMesg
 import com.garmin.fit.MesgBroadcaster
 import com.garmin.fit.RecordMesg
 import com.garmin.fit.SessionMesg
+import com.garmin.fit.SportMesg
 import com.garmin.fit.Sport
 import com.garmin.fit.SubSport
 import com.garmin.fit.UserProfileMesg
@@ -34,6 +35,9 @@ sealed interface ParseResult {
 object FitParser {
     /** Gaps between records up to this long are filled (smart recording); longer gaps are pauses. */
     const val MAX_FILL_GAP_SEC = 10
+
+    /** A sensor silent for longer than this (while records continue) is treated as dropped out. */
+    private const val DROPOUT_SEC = 5
 
     /** FIT epoch (1989-12-31T00:00:00Z) offset from the Unix epoch, in seconds. */
     private const val FIT_EPOCH_OFFSET = 631065600L
@@ -72,6 +76,7 @@ object FitParser {
         var zonesMaxHr: Int? = null
         var zonesLthr: Int? = null
         var vo2: Double? = null
+        var sportMesgSport: Sport? = null
 
         val b = MesgBroadcaster(decode)
         b.addListener { m: RecordMesg ->
@@ -87,6 +92,7 @@ object FitParser {
             )
         }
         b.addListener { m: SessionMesg -> if (session == null) session = m }
+        b.addListener { m: SportMesg -> if (sportMesgSport == null) sportMesgSport = m.sport }
         b.addListener { m: UserProfileMesg -> m.weight?.let { if (it in 30f..200f) profileWeight = it.toDouble() } }
         b.addListener { m: ZonesTargetMesg ->
             zonesFtp = m.functionalThresholdPower ?: zonesFtp
@@ -106,9 +112,11 @@ object FitParser {
         }
 
         val s = session
-        val sport = s?.sport
-        if (s != null && sport != null && sport !in CYCLING_SPORTS) return ParseResult.Skipped("Sport is $sport")
-        if (records.size < 60) return ParseResult.Skipped("Too few data records (${records.size})")
+        // Session is authoritative; files without one (crashed recording) may still carry a Sport message.
+        val sport = s?.sport ?: sportMesgSport
+        if (sport != null && sport !in CYCLING_SPORTS) return ParseResult.Skipped("Sport is $sport")
+        // Real length is checked after resampling: smart recording can mean few records for a long ride.
+        if (records.size < 10) return ParseResult.Skipped("Too few data records (${records.size})")
 
         records.sortBy { it.t }
         val streams = resample(records)
@@ -155,8 +163,11 @@ object FitParser {
         val speed = FloatArray(n) { Float.NaN }; val alt = FloatArray(n) { Float.NaN }; val temp = FloatArray(n) { Float.NaN }
         var anyP = false; var anyHr = false; var anyCad = false; var anySpd = false; var anyAlt = false; var anyTemp = false
 
-        // Carry last-seen values; FIT records frequently omit fields that didn't change.
+        // Carry last-seen values across brief omissions, but a sensor that stops reporting (power
+        // meter / strap dropout: records keep coming without the field) reads as no data, not as
+        // its last value - otherwise a sprint right before a dropout would be held for minutes.
         var lp = 0; var lh = 0; var lc = 0; var ls = Float.NaN; var la = Float.NaN; var lt = Float.NaN
+        var lastPowerT = Long.MIN_VALUE / 2; var lastHrT = Long.MIN_VALUE / 2; var lastCadT = Long.MIN_VALUE / 2
         var idx = 0
         fun emit(r: Rec, elapsedOff: Int) {
             elapsed[idx] = elapsedOff
@@ -176,9 +187,12 @@ object FitParser {
                 }
                 // gap > MAX_FILL_GAP_SEC: pause - emit nothing for the gap
             }
-            r.power?.let { if (it in 0..2500) { lp = it; if (it > 0) anyP = true } }
-            r.hr?.let { if (it in 30..230) { lh = it; anyHr = true } }
-            r.cad?.let { if (it in 0..220) { lc = it; if (it > 0) anyCad = true } }
+            r.power?.let { if (it in 0..2500) { lp = it; lastPowerT = r.t; if (it > 0) anyP = true } }
+            r.hr?.let { if (it in 30..230) { lh = it; lastHrT = r.t; anyHr = true } }
+            r.cad?.let { if (it in 0..220) { lc = it; lastCadT = r.t; if (it > 0) anyCad = true } }
+            if (r.t - lastPowerT > DROPOUT_SEC) lp = 0
+            if (r.t - lastHrT > DROPOUT_SEC * 2) lh = 0
+            if (r.t - lastCadT > DROPOUT_SEC) lc = 0
             r.speed?.let { if (it in 0f..40f) { ls = it; anySpd = true } }
             r.alt?.let { if (it in -500f..9000f) { la = it; anyAlt = true } }
             r.temp?.let { if (it in -40f..60f) { lt = it; anyTemp = true } }

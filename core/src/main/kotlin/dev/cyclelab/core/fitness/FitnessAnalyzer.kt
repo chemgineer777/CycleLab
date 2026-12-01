@@ -25,6 +25,10 @@ object FitnessAnalyzer {
     private const val CP_MAX_DUR = 1800
     private const val EF_ROLLING_DAYS = 28
     private const val RECENT_DAYS = 42
+    /** A real all-out 3-6 min effort sits well above CP; endurance surges don't. */
+    private const val MIN_CREDIBLE_WPRIME = 6000.0
+    /** Look-back for the "what worked" fitness markers. */
+    private const val MARKER_WINDOW_DAYS = 28
 
     fun analyze(
         summaries: List<RideSummary>,
@@ -40,11 +44,26 @@ object FitnessAnalyzer {
         // ---- Thresholds over time ------------------------------------------------------------
         val rollingCurves = LinkedHashMap<Long, Map<Int, Int>>() // day -> rolling mean-max curve
         val cpHistory = ArrayList<CpEstimate>()
+        var lastCredible: CpEstimate? = null
         for (d in days.distinct()) {
             val inWindow = rides.indices.filter { days[it] in (d - window + 1)..d && rides[it].hasPower }
             val curve = maxCurve(inWindow.map { rides[it].mmp })
             rollingCurves[d] = curve
-            if (inWindow.size >= 3) fitCp(curve, d)?.let { cpHistory += it }
+            if (inWindow.size < 3) continue
+            val raw = fitCp(curve, d) ?: continue
+            // A credible fit needs genuinely hard short efforts (a real W'). Without them - e.g. easy
+            // rides after a break - the "best efforts" are just endurance pace, so instead of
+            // collapsing to that, let the last credible value decay ~1%/week (floor 70%).
+            val credible = raw.cp != null && (raw.wPrimeJ ?: 0.0) >= MIN_CREDIBLE_WPRIME &&
+                curve.any { (t, w) -> t in CP_MIN_DUR..360 && w >= 1.2 * raw.cp }
+            val anchor = lastCredible
+            cpHistory += if (credible || anchor == null) raw else {
+                val weeks = (d - anchor.epochDay) / 7.0
+                val floor = anchor.eftp * maxOf(0.7, 1 - 0.01 * weeks)
+                if (raw.eftp >= floor) raw
+                else raw.copy(eftp = floor, cp = null, wPrimeJ = null, source = "decayed from ${LocalDate.ofEpochDay(anchor.epochDay)} (no recent hard efforts)")
+            }
+            if (credible) lastCredible = raw
         }
 
         fun eftpAt(day: Long): CpEstimate? = cpHistory.lastOrNull { it.epochDay <= day } ?: cpHistory.firstOrNull()
@@ -102,7 +121,7 @@ object FitnessAnalyzer {
             ftpSource = when {
                 settings.ftpOverride != null -> "Set manually"
                 history.isNotEmpty() -> "From your FTP history"
-                latestCp != null -> "Estimated: ${latestCp.source}, last ${window} days"
+                latestCp != null -> "Estimated: ${latestCp.source}" + if (latestCp.cp != null) ", last $window days" else ""
                 latestDeviceFtp != null -> "From Garmin device settings"
                 else -> "Default - add rides with power or set it manually"
             },
@@ -125,11 +144,27 @@ object FitnessAnalyzer {
             val t = r.summary.avgTempC
             TrendPoint(r.day, r.summary.efficiencyFactor!! - if (t != null) temperature.efPerDegC * (t - 15.0) else 0.0)
         }
+        // "What worked" needs markers that can fall as well as rise, on time: a 60-day rolling best
+        // hides a decline for two months and then books it against whatever training came later.
+        // So use only credible CP fits (genuine hard efforts) over a short window, and best 5-min
+        // power over the same window.
+        val shortCp = ArrayList<TrendPoint>()
+        val shortBest5 = ArrayList<TrendPoint>()
+        for (d in days.distinct()) {
+            val inWin = rides.indices.filter { days[it] in (d - MARKER_WINDOW_DAYS + 1)..d && rides[it].hasPower }
+            if (inWin.isEmpty()) continue
+            val curve = maxCurve(inWin.map { rides[it].mmp })
+            curve[300]?.let { shortBest5 += TrendPoint(d, it.toDouble()) }
+            val fit = fitCp(curve, d) ?: continue
+            if (fit.cp != null && (fit.wPrimeJ ?: 0.0) >= MIN_CREDIBLE_WPRIME && curve.any { (t, w) -> t in CP_MIN_DUR..360 && w >= 1.2 * fit.cp }) {
+                shortCp += TrendPoint(d, fit.cp)
+            }
+        }
         val insights = InsightsAnalyzer.analyze(
             rides = dated,
-            cpHistory = cpHistory,
+            eftpMarker = shortCp,
             efPoints = efAdjusted,
-            best5 = best5,
+            best5 = shortBest5,
             pmc = pmc,
             endDay = endDay,
         )
@@ -166,32 +201,46 @@ object FitnessAnalyzer {
     }
 
     /**
-     * Two-parameter critical power from the work-time relationship over 3-30 min bests.
+     * Two-parameter critical power (P = CP + W'/t) over the 3-30 min mean-max curve.
      *
-     * The mean-max curve only touches your true limit at durations you actually rode all-out;
-     * in between it sags (e.g. your best 8 min may be part of a 10-min effort). So we fit the
-     * upper envelope: fit, drop points well below the model, refit. Falls back to 95% of
-     * best 20-min when no plausible fit exists.
+     * The curve only touches your true limit at durations you actually rode all-out; elsewhere
+     * it sags (your best 4 min sits inside a 5-min effort; best 30 min is a 20-min effort plus
+     * easy riding). Least squares over everything would be dragged down by those points, so we
+     * find the upper envelope: every pair of points defines a candidate curve; keep candidates
+     * no point rises above, choose the one most points lie on, then refit on those points.
+     * Falls back to 95% of best 20 min when no plausible fit exists.
      */
     fun fitCp(curve: Map<Int, Int>, day: Long): CpEstimate? {
-        var pts = curve.filterKeys { it in CP_MIN_DUR..CP_MAX_DUR }.toList()
-        repeat(6) {
-            if (pts.size < 3) return@repeat
-            val reg = Stats.ols(pts.map { doubleArrayOf(it.first.toDouble()) }, pts.map { (t, w) -> t.toDouble() * w })
-                ?: return@repeat
-            val wPrime = reg.coefficients[0]
-            val cp = reg.coefficients[1]
-            val keep = pts.filter { (t, w) -> w >= 0.98 * (cp + wPrime / t) }
-            if (keep.size == pts.size || keep.size < 3) {
+        val pts = curve.filterKeys { it in CP_MIN_DUR..CP_MAX_DUR }.toList().sortedBy { it.first }
+        var bestSupport: List<Pair<Int, Int>>? = null
+        var bestViolations = Int.MAX_VALUE
+        for (i in pts.indices) for (j in i + 1 until pts.size) {
+            val (t1, p1) = pts[i]; val (t2, p2) = pts[j]
+            val cp = (p2.toDouble() * t2 - p1.toDouble() * t1) / (t2 - t1)
+            val wp = p1.toDouble() * t1 - cp * t1
+            if (cp <= 0 || wp <= 0) continue
+            fun model(t: Int) = cp + wp / t
+            val violations = pts.count { (t, w) -> w > model(t) * 1.015 }
+            val support = pts.filter { (t, w) -> w >= model(t) * 0.985 && w <= model(t) * 1.015 }
+            val better = violations < bestViolations ||
+                (violations == bestViolations && support.size > (bestSupport?.size ?: 0)) ||
+                (violations == bestViolations && support.size == bestSupport?.size &&
+                    support.last().first - support.first().first > bestSupport.last().first - bestSupport.first().first)
+            if (better) { bestViolations = violations; bestSupport = support }
+        }
+        val support = bestSupport
+        if (support != null && support.size >= 3) {
+            val reg = Stats.ols(support.map { doubleArrayOf(it.first.toDouble()) }, support.map { (t, w) -> t.toDouble() * w })
+            if (reg != null) {
+                val wPrime = reg.coefficients[0]
+                val cp = reg.coefficients[1]
                 if (cp in 50.0..600.0 && wPrime in 2000.0..60000.0 && reg.r2 > 0.95) {
                     return CpEstimate(day, cp, wPrime, reg.r2, eftp = cp, source = "critical power fit")
                 }
-                return@repeat
             }
-            pts = keep
         }
         val p20 = curve[1200] ?: return null
-        return CpEstimate(day, Double.NaN, Double.NaN, 0.0, eftp = 0.95 * p20, source = "95% of best 20 min")
+        return CpEstimate(day, null, null, 0.0, eftp = 0.95 * p20, source = "95% of best 20 min")
     }
 
     /** Estimated VO2max (ml/kg/min) from best 5-min power: ACSM leg-cycling equation, 10.8*W/kg + 7. */

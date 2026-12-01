@@ -64,7 +64,8 @@ class WhatWorkedTest {
         val z4 = corr.getValue("Z4 hours (threshold)").spearman
         val vo2 = corr.getValue("VO2max sessions").spearman
         val z5 = corr.getValue("Z5+ hours (VO2max and above)").spearman
-        val z3 = corr.getValue("Z3 hours (tempo)").spearman
+        // A few stray minutes of Z3 per block is now filtered as too small to mean anything.
+        val z3 = corr["Z3 hours (tempo)"]?.spearman ?: 0.0
         val summary = "rho: threshold sessions=${"%.2f".format(thr)} Z4h=${"%.2f".format(z4)} VO2 sessions=${"%.2f".format(vo2)} Z5+h=${"%.2f".format(z5)} Z3h=${"%.2f".format(z3)}; " +
             "eFTP headlines=${r.insights.headlines.filter { it.startsWith("eFTP") }}"
         println(summary)

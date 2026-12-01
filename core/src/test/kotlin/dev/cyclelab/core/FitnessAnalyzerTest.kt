@@ -19,8 +19,8 @@ class FitnessAnalyzerTest {
     @Test fun criticalPowerFitRecoversModel() {
         val curve = listOf(180, 240, 300, 600, 900, 1200, 1800).associateWith { Synth.cpPower(280.0, 20000.0, it) }
         val est = FitnessAnalyzer.fitCp(curve, 0)!!
-        assertEquals(280.0, est.cp, 2.0)
-        assertEquals(20000.0, est.wPrimeJ, 800.0)
+        assertEquals(280.0, est.cp!!, 2.0)
+        assertEquals(20000.0, est.wPrimeJ!!, 800.0)
     }
 
     @Test fun ctlConvergesToDailyLoad() {

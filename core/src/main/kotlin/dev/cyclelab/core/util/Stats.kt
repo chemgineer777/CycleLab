@@ -96,10 +96,12 @@ object Stats {
         val n = b0.size
         val a = Array(n) { a0[it].copyOf() }
         val b = b0.copyOf()
+        // Singularity test relative to the matrix's scale (X'X entries can be ~1e6 or ~1e-2).
+        val scale = a.maxOf { row -> row.maxOf { abs(it) } }.takeIf { it > 0 } ?: return null
         for (col in 0 until n) {
             var piv = col
             for (r in col + 1 until n) if (abs(a[r][col]) > abs(a[piv][col])) piv = r
-            if (abs(a[piv][col]) < 1e-12) return null
+            if (abs(a[piv][col]) < 1e-10 * scale) return null
             a[col] = a[piv].also { a[piv] = a[col] }
             b[col] = b[piv].also { b[piv] = b[col] }
             for (r in col + 1 until n) {
