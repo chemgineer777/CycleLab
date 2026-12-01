@@ -85,7 +85,8 @@ class SyncEngineFakeServerTest {
     @Test fun idleRerunIsOneListingAndNoDownloads() {
         h.run(opts); server.resetCounters()
         val r = h.run(opts)
-        assertEquals(listOf(today.minusDays(3) to today.plusDays(1)), server.listCalls.toList())
+        // Every run re-lists the last 30 days (recheckDays) to catch late uploads: still one call.
+        assertEquals(listOf(today.minusDays(30) to today.plusDays(1)), server.listCalls.toList())
         assertTrue(server.downloadAttempts.isEmpty())
         assertEquals(0, r.added); assertFalse(r.incomplete); assertTrue(r.historyComplete)
     }
@@ -313,7 +314,9 @@ class SyncEngineUnitTest {
         val src = MemSource(acts(1, 2, 3, 4, 5))
         listOf("r0", "r2", "r4").forEach { src.failures[it] = ArrayDeque(listOf(HttpStatusException(500, "boom"))) }
         val r = engine(src).run(SyncState(), SyncOptions(historyFrom = today.minusDays(100)))
-        assertNull(r.state.lastError); assertTrue(r.incomplete); assertEquals(3, r.transientFailures)
+        // Transient failures are retried at the next scheduled run, not by an immediate re-queue
+        // (so "incomplete", which means "out of budget, continue now", stays false).
+        assertNull(r.state.lastError); assertFalse(r.incomplete); assertEquals(3, r.transientFailures)
         assertEquals(setOf("r1", "r3"), r.state.processedIds)
         assertNull(r.state.lastRecentSyncDay)
         val r2 = engine(src).run(r.state, SyncOptions(historyFrom = today.minusDays(100)))

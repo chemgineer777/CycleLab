@@ -50,7 +50,15 @@ class IntervalsIcuClient(
             conn.readTimeout = 60_000
             try {
                 val code = conn.responseCode
-                if (code in 200..299) return conn.inputStream.use { it.readBytes() }
+                if (code in 200..299) {
+                    val bytes = conn.inputStream.use { it.readBytes() }
+                    // A dropped connection can look like a short, successful body - don't accept it.
+                    val expected = conn.contentLengthLong
+                    if (expected >= 0 && bytes.size.toLong() != expected) {
+                        throw IOException("Download interrupted (${bytes.size} of $expected bytes)")
+                    }
+                    return bytes
+                }
                 // Rate limited or temporarily unavailable: back off and retry a few times.
                 if ((code == 429 || code == 502 || code == 503) && attempt < 3) {
                     val wait = conn.getHeaderField("Retry-After")?.toLongOrNull()?.coerceIn(1, 30) ?: (2L shl attempt)
@@ -74,7 +82,13 @@ class IntervalsIcuClient(
 
     override fun listRides(oldest: LocalDate, newest: LocalDate): List<RemoteActivity> {
         val body = get("/api/v1/athlete/$athleteId/activities?oldest=$oldest&newest=$newest").decodeToString()
-        val arr = json.parseToJsonElement(body) as? JsonArray ?: return emptyList()
+        // Anything but a JSON array (maintenance page, proxy error) is an error, never "no rides":
+        // treating it as empty would let the sync skip that window for good.
+        val arr = try {
+            json.parseToJsonElement(body)
+        } catch (e: Exception) {
+            throw IOException("Unexpected response from intervals.icu: ${body.take(80)}")
+        } as? JsonArray ?: throw IOException("Unexpected response from intervals.icu: ${body.take(80)}")
         return arr.mapNotNull { el ->
             val o = el as? JsonObject ?: return@mapNotNull null
             val id = o["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null

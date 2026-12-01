@@ -17,6 +17,8 @@ data class SyncState(
     val backfilledToDay: Long? = null,
     val lastRunEpochSec: Long? = null,
     val lastError: String? = null,
+    /** Transient download failures per remote id, across runs. */
+    val failureCounts: Map<String, Int> = emptyMap(),
 ) {
     fun historyComplete(historyFrom: LocalDate) = backfilledToDay != null && backfilledToDay <= historyFrom.toEpochDay()
 }
@@ -30,6 +32,13 @@ data class SyncOptions(
     val initialRecentDays: Int = 30,
     /** Re-check this many days before the last sync, to catch late uploads/edits. */
     val overlapDays: Int = 3,
+    /**
+     * Every run also re-lists at least this many recent days, so rides uploaded late (a week-long
+     * tour without a phone) are still picked up. One cheap listing call; known ids are skipped.
+     */
+    val recheckDays: Int = 30,
+    /** An activity that fails transiently this many runs in a row is given up on, so it can't block sync. */
+    val maxAttemptsPerActivity: Int = 5,
     /** Backfill window per listing request. */
     val chunkDays: Int = 120,
     /** Stop after this many downloads (background workers have time limits); resume next run. */
@@ -79,6 +88,8 @@ class SyncEngine(
 ) {
     private class Abort : RuntimeException()
 
+    private enum class Pass { DONE, OUT_OF_BUDGET, HAD_FAILURES }
+
     fun run(initial: SyncState, opts: SyncOptions): SyncReport {
         var state = initial.copy(lastError = null)
         var listed = 0; var downloaded = 0; var added = 0; var dup = 0; var notCycling = 0
@@ -87,18 +98,29 @@ class SyncEngine(
         var incomplete = false
         val now = today()
 
+        /** Transient failure: retried next run; after too many runs, given up so it can't block sync. */
+        fun failTransient(id: String, message: String?) {
+            transient++
+            val n = (state.failureCounts[id] ?: 0) + 1
+            state = if (n >= opts.maxAttemptsPerActivity) {
+                unavailable++
+                state.copy(unavailableIds = state.unavailableIds + id, failureCounts = state.failureCounts - id)
+            } else state.copy(failureCounts = state.failureCounts + (id to n))
+            if (++consecutiveTransient >= 3) { state = state.copy(lastError = message); throw Abort() }
+        }
+
         /**
          * Downloads every not-yet-processed activity. Returns false if it stopped early or any
          * download failed transiently - the caller must then not advance its cursor, so the
          * window is listed again next run and nothing is skipped.
          */
-        fun process(activities: List<RemoteActivity>, label: String): Boolean {
+        fun process(activities: List<RemoteActivity>, label: String): Pass {
             listed += activities.size
             val transientBefore = transient
             val todo = activities.filter { it.id !in state.processedIds && it.id !in state.unavailableIds }
                 .sortedByDescending { it.startLocal } // newest first
             for ((i, a) in todo.withIndex()) {
-                if (budget <= 0) return false
+                if (budget <= 0) return Pass.OUT_OF_BUDGET
                 onProgress("$label: downloading ${i + 1} of ${todo.size}")
                 val bytes = try {
                     source.downloadOriginal(a.id).also { consecutiveTransient = 0 }
@@ -106,15 +128,17 @@ class SyncEngine(
                     when (e.code) {
                         401 -> { state = state.copy(lastError = e.message); throw Abort() }
                         403, 404, 410, 422 -> { unavailable++; state = state.copy(unavailableIds = state.unavailableIds + a.id); null }
-                        else -> { transient++; if (++consecutiveTransient >= 3) { state = state.copy(lastError = e.message); throw Abort() }; null }
+                        else -> { failTransient(a.id, e.message); null }
                     }
                 } catch (e: IOException) {
-                    transient++
-                    if (++consecutiveTransient >= 3) { state = state.copy(lastError = e.message ?: "Network error"); throw Abort() }
+                    failTransient(a.id, e.message ?: "Network error")
                     null
                 } ?: continue
                 budget--; downloaded++
-                when (import(a.id, bytes)) {
+                state = state.copy(failureCounts = state.failureCounts - a.id)
+                // A file that can't be stored must never crash the sync (it would on every future run).
+                val outcome = try { import(a.id, bytes) } catch (e: Exception) { ImportOutcome.UNREADABLE }
+                when (outcome) {
                     ImportOutcome.ADDED -> added++
                     ImportOutcome.DUPLICATE -> dup++
                     ImportOutcome.NOT_CYCLING -> notCycling++
@@ -123,7 +147,7 @@ class SyncEngine(
                 state = state.copy(processedIds = state.processedIds + a.id)
                 if (downloaded % 10 == 0) onCheckpoint(state)
             }
-            return transient == transientBefore
+            return if (transient == transientBefore) Pass.DONE else Pass.HAD_FAILURES
         }
 
         fun list(from: LocalDate, to: LocalDate): List<RemoteActivity> = try {
@@ -135,16 +159,20 @@ class SyncEngine(
 
         try {
             // ---- Phase 1: recent -------------------------------------------------------------
-            val recentFrom = state.lastRecentSyncDay?.let { LocalDate.ofEpochDay(it - opts.overlapDays) }
-                ?: now.minusDays(opts.initialRecentDays.toLong())
+            val sinceLast = state.lastRecentSyncDay?.let { LocalDate.ofEpochDay(it - opts.overlapDays) }
+            val recheck = now.minusDays((if (sinceLast == null) opts.initialRecentDays else opts.recheckDays).toLong())
+            val recentFrom = maxOf(minOf(sinceLast ?: recheck, recheck), opts.historyFrom)
             onProgress("Checking for new rides…")
             // newest = tomorrow: tolerate time-zone differences with the server
-            if (process(list(recentFrom, now.plusDays(1)), "New rides")) {
-                state = state.copy(
-                    lastRecentSyncDay = now.toEpochDay(),
-                    backfilledToDay = state.backfilledToDay ?: recentFrom.toEpochDay(),
-                )
-            } else incomplete = true
+            val recent = process(list(recentFrom, now.plusDays(1)), "New rides")
+            // History starts below the recent window even if a recent ride failed (it's retried next
+            // run), so one bad activity can't hold up the backfill.
+            state = state.copy(backfilledToDay = state.backfilledToDay ?: recentFrom.toEpochDay())
+            when (recent) {
+                Pass.DONE -> state = state.copy(lastRecentSyncDay = now.toEpochDay())
+                Pass.OUT_OF_BUDGET -> incomplete = true
+                Pass.HAD_FAILURES -> Unit
+            }
             onCheckpoint(state)
 
             // ---- Phase 2: history backfill -------------------------------------------------------
@@ -153,7 +181,7 @@ class SyncEngine(
                 val cursor = state.backfilledToDay!!
                 val chunkStart = maxOf(floor, cursor - opts.chunkDays)
                 onProgress("History: ${LocalDate.ofEpochDay(chunkStart)} → ${LocalDate.ofEpochDay(cursor)}")
-                if (process(list(LocalDate.ofEpochDay(chunkStart), LocalDate.ofEpochDay(cursor)), "History ${LocalDate.ofEpochDay(chunkStart).year}")) {
+                if (process(list(LocalDate.ofEpochDay(chunkStart), LocalDate.ofEpochDay(cursor)), "History ${LocalDate.ofEpochDay(chunkStart).year}") == Pass.DONE) {
                     state = state.copy(backfilledToDay = chunkStart)
                 } else incomplete = true
                 onCheckpoint(state)

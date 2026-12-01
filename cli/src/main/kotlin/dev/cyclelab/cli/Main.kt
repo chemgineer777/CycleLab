@@ -122,7 +122,8 @@ private fun sync(args: List<String>) {
     val key = opts["icu-key"] ?: System.getenv("INTERVALS_API_KEY") ?: fail("--icu-key (or INTERVALS_API_KEY) is required")
     dir.mkdirs()
     val stateFile = File(dir, ".cyclelab-sync.json")
-    var saved = if (stateFile.exists()) json.decodeFromString(CliSyncFile.serializer(), stateFile.readText()) else CliSyncFile()
+    var saved = if (!stateFile.exists()) CliSyncFile() else runCatching { json.decodeFromString(CliSyncFile.serializer(), stateFile.readText()) }
+        .getOrElse { System.err.println("Sync state unreadable (${it.message}); starting over (existing files are overwritten, not duplicated)"); CliSyncFile() }
     val rideIds = saved.rideIds.toMutableSet()
 
     val client = dev.cyclelab.core.sync.IntervalsIcuClient(opts["icu-athlete"] ?: "0", key, opts["icu-url"] ?: "https://intervals.icu")
@@ -140,7 +141,13 @@ private fun sync(args: List<String>) {
             }
         },
         onProgress = { System.err.print("\r\u001b[2K$it") },
-        onCheckpoint = { st -> saved = CliSyncFile(st, rideIds.toSet()); stateFile.writeText(json.encodeToString(CliSyncFile.serializer(), saved)) },
+        onCheckpoint = { st ->
+            saved = CliSyncFile(st, rideIds.toSet())
+            // write-then-rename so an interrupted run never leaves a half-written state file
+            val tmp = File(dir, ".cyclelab-sync.json.tmp")
+            tmp.writeText(json.encodeToString(CliSyncFile.serializer(), saved))
+            java.nio.file.Files.move(tmp.toPath(), stateFile.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+        },
     )
     val report = engine.run(saved.state, dev.cyclelab.core.sync.SyncOptions(
         historyFrom = java.time.LocalDate.parse(opts["history-from"] ?: java.time.LocalDate.now().minusYears(5).toString()),

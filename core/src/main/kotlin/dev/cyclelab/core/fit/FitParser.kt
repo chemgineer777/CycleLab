@@ -45,10 +45,10 @@ object FitParser {
 
     /** Accepts raw FIT bytes, or gzip-compressed FIT (".fit.gz", as some services serve). */
     fun parse(bytes: ByteArray): ParseResult {
-        val raw = if (bytes.size > 2 && bytes[0] == 0x1f.toByte() && bytes[1] == 0x8b.toByte()) {
-            GZIPInputStream(ByteArrayInputStream(bytes)).use { it.readBytes() }
-        } else bytes
         return try {
+            val raw = if (bytes.size > 2 && bytes[0] == 0x1f.toByte() && bytes[1] == 0x8b.toByte()) {
+                GZIPInputStream(ByteArrayInputStream(bytes)).use { it.readBytes() }
+            } else bytes
             decode(raw)
         } catch (e: Exception) {
             ParseResult.Failed(e.message ?: e.javaClass.simpleName)

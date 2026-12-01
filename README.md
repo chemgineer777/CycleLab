@@ -12,15 +12,36 @@ biggest fitness gains*. Everything runs on the phone; nothing is uploaded anywhe
 
 ## Getting your data in
 
-| Route | How | Notes |
-|---|---|---|
-| **Garmin export** | garmin.com → Account → Data Management → *Export Your Data*. Import the zip in the app (Settings → Import). | Full history, one-off. Nested zips are streamed, so the whole export works. |
-| **Individual FIT files** | Import, or "Share → CycleLab" / "Open with" from Files, Drive, email. | Garmin Connect web → activity → ⚙ → *Export Original*. |
-| **intervals.icu sync** (optional) | Connect Garmin in intervals.icu, then paste your API key in Settings → *Sync now*. | Automatic ongoing sync. Activities that reached intervals.icu via Strava can't be downloaded. |
+**Recommended: automatic sync.** Garmin's Activity API is only granted to approved business
+partners, so a personal app can't use it directly. intervals.icu is free, syncs from Garmin Connect
+automatically and gives each user a personal API key — CycleLab pulls your rides from there:
 
-Why not Garmin's API directly? Garmin's Activity/Health APIs are only granted to approved business
-partners, so a personal app can't use them. intervals.icu is free, syncs from Garmin automatically
-and gives each user a personal API key — it's the practical bridge.
+1. Create an intervals.icu account and connect Garmin Connect (directly, not via Strava — Strava-sourced
+   activities can't be downloaded through the API).
+2. intervals.icu → Settings → Developer Settings → copy the API key.
+3. CycleLab → Settings → Automatic sync → paste the key → *Sync now*.
+
+How sync behaves:
+
+- **New rides first.** Each sync checks everything since the last one (with a 3-day overlap to catch late
+  uploads), so recent rides show up within a minute.
+- **History fills in behind.** It then walks backwards through your history (default 5 years, configurable)
+  in 4-month windows, checkpointing after each, so an interrupted backfill resumes where it stopped.
+  Large histories are split across background runs automatically.
+- **Automatic.** Runs when the app opens, every ~6 hours in the background (when online), on
+  pull-to-refresh, and on *Sync now*. Settings shows last sync, how far back history has been
+  downloaded, and any error.
+- **Nothing is skipped.** A download that fails transiently is retried on the next run; the window isn't
+  marked done until every ride in it is in.
+
+**Alternatively, import files:**
+
+| Route | How |
+|---|---|
+| **Garmin export** | garmin.com → Account → Data Management → *Export Your Data*; import the zip (Settings → Import). Full history in one go; nested zips are streamed. |
+| **Individual FIT files** | Import, or "Share → CycleLab" / "Open with" from Files, Drive, email. |
+
+Duplicates are detected by ride start time, so mixing an export with sync is safe.
 
 ## What it analyses
 
@@ -89,6 +110,13 @@ cli/build/install/cyclelab/bin/cyclelab generate-sample /tmp/sample   # syntheti
 Options: `--weight`, `--ftp`, `--lthr`, `--maxhr`, `--tz`, `--cache <file>` (only parse new files
 next time), `--json <file>` (full machine-readable analysis).
 
+Sync from intervals.icu into a folder (incremental on re-runs), then analyse it:
+
+```bash
+cyclelab sync ~/rides --icu-key $INTERVALS_API_KEY --history-from 2020-01-01
+cyclelab ~/rides --weight 72 --cache ~/rides/.summaries.json
+```
+
 ## Limitations / next steps
 
 - Device temperature sensors read high in sun; indoor rides record room temperature.
@@ -96,5 +124,5 @@ next time), `--json <file>` (full machine-readable analysis).
   or add an FTP history (`AthleteSettings.ftpHistory`, supported by the engine; UI not yet built).
 - "What worked" needs ~3+ months of power+HR data; meaningful results need a year or more.
 - Storage is a single JSON summary file — fine for a few thousand rides; move to Room beyond that.
-- Ideas: background sync with WorkManager, FTP-history editor, W′ balance per ride, Garmin
+- Ideas: FTP-history editor, W′ balance per ride, Garmin
   wellness data (sleep/HRV/resting HR) from the export as extra predictors in "what worked".
