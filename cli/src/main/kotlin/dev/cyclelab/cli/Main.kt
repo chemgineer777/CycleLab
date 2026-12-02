@@ -2,6 +2,9 @@ package dev.cyclelab.cli
 
 import dev.cyclelab.core.fit.FitParser
 import dev.cyclelab.core.fit.ParseResult
+import dev.cyclelab.core.coach.EventPriority
+import dev.cyclelab.core.coach.GoalFocus
+import dev.cyclelab.core.coach.TargetEvent
 import dev.cyclelab.core.fitness.AthleteSettings
 import dev.cyclelab.core.fitness.FitnessAnalyzer
 import dev.cyclelab.core.metrics.RideAnalyzer
@@ -35,6 +38,13 @@ Options:
   --exclude <ids>     Comma-separated ride ids (e.g. ride-1714550400) to leave out of the analysis
   --ignore-power <ids> Ride ids whose power data is wrong; they count from heart rate only
   --ref-power <W>     Power for the "HR at reference power" trend (default ~65% of FTP)
+
+Coach:
+  --goal <focus>      What you train for: general_fitness, gran_fondo, ultra, road_race,
+                      criterium, time_trial, climbing, gravel (default general_fitness)
+  --hours <h>         Hours a week you can train (default: plan around your recent riding)
+  --event <spec>      Target event(s), ';'-separated: DATE,PRIORITY,FOCUS[,HOURS[,NAME]]
+                      e.g. --event "2027-06-15,A,gran_fondo,6,Dragon Ride;2027-05-04,B,road_race"
 """
 
 private val json = Json { prettyPrint = false; ignoreUnknownKeys = true; allowSpecialFloatingPointValues = true }
@@ -77,6 +87,9 @@ private fun run(args: Array<String>) {
         excludedRideIds = opts["exclude"]?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet().orEmpty(),
         powerIgnoredRideIds = opts["ignore-power"]?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet().orEmpty(),
         hrReferencePower = opts["ref-power"]?.toDouble(),
+        goal = opts["goal"]?.let { parseFocus(it) } ?: GoalFocus.GENERAL_FITNESS,
+        weeklyHoursAvailable = opts["hours"]?.toDouble(),
+        events = opts["event"]?.split(';')?.map { it.trim() }?.filter { it.isNotEmpty() }?.mapIndexed { i, spec -> parseEvent(i, spec) }.orEmpty(),
     )
 
     // Cached summaries keyed by source file name, so re-runs only parse new files.
@@ -132,6 +145,22 @@ private fun run(args: Array<String>) {
 
 @kotlinx.serialization.Serializable
 private data class CacheFile(val entries: Map<String, RideSummary>)
+
+private fun parseFocus(s: String): GoalFocus =
+    GoalFocus.entries.firstOrNull { it.name.equals(s.trim().replace('-', '_'), ignoreCase = true) }
+        ?: fail("Unknown goal '$s' (one of ${GoalFocus.entries.joinToString { it.name.lowercase() }})")
+
+/** DATE,PRIORITY,FOCUS[,HOURS[,NAME]] - the name may contain commas. */
+private fun parseEvent(index: Int, spec: String): TargetEvent {
+    val p = spec.split(',', limit = 5).map { it.trim() }
+    if (p.size < 3) fail("Event '$spec' needs at least DATE,PRIORITY,FOCUS")
+    val date = runCatching { java.time.LocalDate.parse(p[0]) }.getOrNull() ?: fail("Bad event date '${p[0]}' (use YYYY-MM-DD)")
+    val priority = EventPriority.entries.firstOrNull { it.name.equals(p[1], ignoreCase = true) } ?: fail("Event priority must be A, B or C, not '${p[1]}'")
+    return TargetEvent(
+        id = "cli-$index", name = p.getOrNull(4) ?: "Event ${index + 1}", epochDay = date.toEpochDay(),
+        priority = priority, focus = parseFocus(p[2]), durationHours = p.getOrNull(3)?.takeIf { it.isNotEmpty() }?.toDoubleOrNull(),
+    )
+}
 
 private fun fail(msg: String): Nothing { System.err.println(msg); System.err.println(USAGE.trimIndent()); exitProcess(1) }
 

@@ -1,5 +1,6 @@
 package dev.cyclelab.core.fitness
 
+import dev.cyclelab.core.coach.CoachAnalyzer
 import dev.cyclelab.core.insights.InsightsAnalyzer
 import dev.cyclelab.core.metrics.AthleteThresholds
 import dev.cyclelab.core.metrics.RideMetrics
@@ -44,6 +45,7 @@ object FitnessAnalyzer {
             ftpHistory = rawSettings.ftpHistory.filter { it.ftp in 30.0..1000.0 },
             rollingWindowDays = rawSettings.rollingWindowDays.coerceIn(7, 730),
             hrReferencePower = rawSettings.hrReferencePower?.takeIf { it in 50.0..600.0 },
+            weeklyHoursAvailable = rawSettings.weeklyHoursAvailable?.takeIf { it in 1.0..40.0 },
         )
         val zone = ZoneId.of(settings.zoneId)
         // User choices: rides with bad power are analysed from HR only; excluded rides are left out
@@ -186,7 +188,7 @@ object FitnessAnalyzer {
             endDay = endDay,
         )
 
-        return FitnessReport(
+        val report = FitnessReport(
             generatedEpochSec = Instant.now().epochSecond,
             current = current,
             rides = (dated.map { it.toRow(settings) } + excludedSummaries.map { s ->
@@ -212,6 +214,7 @@ object FitnessAnalyzer {
             fatigue = fatigue,
             insights = insights,
         )
+        return report.copy(coach = CoachAnalyzer.analyze(report, dated, settings, endDay))
     }
 
     // ---------------------------------------------------------------------------------------------

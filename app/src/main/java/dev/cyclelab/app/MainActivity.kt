@@ -19,6 +19,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.PedalBike
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SportsScore
 import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -47,6 +48,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import dev.cyclelab.app.ui.screens.CoachScreen
 import dev.cyclelab.app.ui.screens.InsightsScreen
 import dev.cyclelab.app.ui.screens.RideDetailScreen
 import dev.cyclelab.app.ui.screens.RidesScreen
@@ -58,6 +60,7 @@ import dev.cyclelab.core.report.TextReport
 private enum class Tab(val route: String, val label: String, val icon: ImageVector) {
     Trends("trends", "Trends", Icons.Filled.Timeline),
     Rides("rides", "Rides", Icons.Filled.PedalBike),
+    Coach("coach", "Coach", Icons.Filled.SportsScore),
     Insights("insights", "Insights", Icons.Filled.Insights),
     Settings("settings", "Settings", Icons.Filled.Settings),
 }
@@ -180,6 +183,15 @@ private fun CycleLabUi(vm: AppViewModel) {
             }
             composable(Tab.Rides.route) {
                 Refreshable(syncRunning, vm::syncNow) { RidesScreen(analysis.report) { id -> nav.navigate("ride/$id") } }
+            }
+            composable(Tab.Coach.route) {
+                CoachScreen(
+                    report = analysis.report,
+                    athlete = settings.athlete,
+                    onSaveGoal = vm::setGoal,
+                    onSaveEvent = vm::saveEvent,
+                    onDeleteEvent = vm::deleteEvent,
+                )
             }
             composable(Tab.Insights.route) { InsightsScreen(analysis.report) }
             composable(Tab.Settings.route) {

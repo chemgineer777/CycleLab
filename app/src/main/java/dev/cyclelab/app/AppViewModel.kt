@@ -11,6 +11,8 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import kotlinx.coroutines.flow.map
 import dev.cyclelab.app.data.RideStore
+import dev.cyclelab.core.coach.GoalFocus
+import dev.cyclelab.core.coach.TargetEvent
 import dev.cyclelab.core.fitness.AthleteSettings
 import dev.cyclelab.core.fitness.FitnessAnalyzer
 import dev.cyclelab.core.fitness.FitnessReport
@@ -150,6 +152,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun setRidePowerIgnored(id: String, ignored: Boolean) = updateAthlete {
         it.copy(powerIgnoredRideIds = if (ignored) it.powerIgnoredRideIds + id else it.powerIgnoredRideIds - id)
     }
+
+    /** What you're training for and the time you have; feeds the coach. */
+    fun setGoal(goal: GoalFocus, weeklyHours: Double?) = updateAthlete { it.copy(goal = goal, weeklyHoursAvailable = weeklyHours) }
+
+    /** Add an event, or replace the one with the same id. */
+    fun saveEvent(e: TargetEvent) = updateAthlete { a -> a.copy(events = a.events.filter { it.id != e.id } + e) }
+
+    fun deleteEvent(id: String) = updateAthlete { a -> a.copy(events = a.events.filter { it.id != id }) }
 
     fun updateSync(athleteId: String, apiKey: String, historyFrom: String, autoSync: Boolean, syncAfter: Boolean) = viewModelScope.launch {
         val before = store.settings.value

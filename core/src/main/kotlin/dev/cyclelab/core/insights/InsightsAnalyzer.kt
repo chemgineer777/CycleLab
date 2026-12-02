@@ -4,6 +4,7 @@ import dev.cyclelab.core.fitness.DatedRide
 import dev.cyclelab.core.fitness.PmcPoint
 import dev.cyclelab.core.fitness.TrendPoint
 import dev.cyclelab.core.metrics.SessionType
+import dev.cyclelab.core.metrics.TrainingType
 import dev.cyclelab.core.util.Stats
 import kotlinx.serialization.Serializable
 import java.time.LocalDate
@@ -37,6 +38,38 @@ data class SessionTypeResponse(
     val significant: Boolean = false,
 )
 
+/** How strongly the data supports an estimated effect. */
+@Serializable
+enum class Evidence(val label: String) {
+    /** At least ~2.5 standard errors from zero after accounting for overlapping blocks. */
+    CLEAR("Clear"),
+    /** 1.5-2.5 standard errors: a lead worth testing, not a conclusion. */
+    POSSIBLE("Possible"),
+    UNCLEAR("Unclear"),
+}
+
+/**
+ * How much a marker changed per hour of one kind of training in a 4-week block, holding the other
+ * kinds and starting fitness fixed (multiple regression across blocks). This is the "return on time"
+ * of that training for this athlete - observational, like everything in [InsightsReport].
+ */
+@Serializable
+data class TypeEffect(
+    val type: TrainingType,
+    /** Average hours of this training per 4-week block in your history. */
+    val meanHoursPerBlock: Double,
+    /** Marker change (%) per extra hour of this training in a 4-week block. */
+    val perHourPct: Double,
+    /** Standard error of [perHourPct], inflated for overlapping blocks. */
+    val stdErrPct: Double,
+    /** Typical TSS per hour of this training (its fatigue cost). */
+    val tssPerHour: Double?,
+    val evidence: Evidence,
+) {
+    /** Marker change (%) per 100 TSS of this training: return per unit of fatigue rather than per hour. */
+    val per100TssPct: Double? get() = tssPerHour?.takeIf { it > 0 }?.let { perHourPct / it * 100 }
+}
+
 @Serializable
 data class BlockSession(val rideId: String, val epochDay: Long, val type: SessionType, val tss: Double)
 
@@ -67,6 +100,8 @@ data class MarkerInsight(
     val sessionTypes: List<SessionTypeResponse>,
     val bestBlocks: List<TrainingBlock>,
     val worstBlocks: List<TrainingBlock>,
+    /** Return per hour of each kind of training (empty until there are enough blocks). */
+    val typeEffects: List<TypeEffect> = emptyList(),
 )
 
 @Serializable
@@ -138,7 +173,10 @@ object InsightsAnalyzer {
         }
 
         // --- Block features ------------------------------------------------------------------
-        data class Window(val start: Long, val response: Double, val features: Map<String, Double>, val block: TrainingBlock)
+        data class Window(
+            val start: Long, val response: Double, val features: Map<String, Double>, val block: TrainingBlock,
+            val typeHours: Map<TrainingType, Double>, val typeTss: Map<TrainingType, Double>,
+        )
         val windows = ArrayList<Window>()
         var d = firstDay
         while (d + h + ADAPTATION_LAG_DAYS <= endDay) {
@@ -171,7 +209,12 @@ object InsightsAnalyzer {
                     keySessions = rs.sortedByDescending { it.metrics.tss }.take(5)
                         .map { BlockSession(it.summary.id, it.day, it.metrics.sessionType, it.metrics.tss) },
                 )
-                windows += Window(d, resp, features, block)
+                val byType = rs.groupBy { TrainingType.of(it.metrics.sessionType) }
+                windows += Window(
+                    d, resp, features, block,
+                    typeHours = TrainingType.entries.associateWith { t -> byType[t].orEmpty().sumOf { it.summary.movingSec } / 3600.0 },
+                    typeTss = TrainingType.entries.associateWith { t -> byType[t].orEmpty().sumOf { it.metrics.tss } },
+                )
             }
             d += STEP_DAYS
         }
@@ -251,6 +294,48 @@ object InsightsAnalyzer {
             return chosen.map { it.block }
         }
 
+        // --- Return per hour of each kind of training ------------------------------------------------
+        // Same blocks, but features are hours of each training type (whole rides, as classified) plus
+        // starting CTL as a control, so each coefficient is "% marker change per extra hour of this
+        // training in a block, the rest of the mix and your starting fitness held fixed".
+        val typeEffects = run {
+            val types = TrainingType.entries.filter { t ->
+                val x = windows.map { it.typeHours.getValue(t) }
+                x.distinct().size >= 3 && x.max() - x.min() >= 1.0
+            }
+            if (types.isEmpty()) return@run emptyList()
+            val cols = types.map { t -> windows.map { it.typeHours.getValue(t) } } + listOf(windows.map { it.features["Starting CTL (fitness)"] ?: 0.0 })
+            val means = cols.map { it.average() }
+            val sds = cols.map { Stats.stdDev(it) }
+            val ySd = Stats.stdDev(y)
+            if (sds.any { it.isNaN() || it == 0.0 } || ySd.isNaN() || ySd == 0.0) return@run emptyList()
+            val yMean = y.average()
+            val rows = windows.indices.map { i -> DoubleArray(cols.size) { c -> (cols[c][i] - means[c]) / sds[c] } }
+            val reg = Stats.ols(rows, y.map { (it - yMean) / ySd }, ridge = windows.size * 0.1) ?: return@run emptyList()
+            // Overlapping windows share most of their data: standard errors from the regression treat
+            // them as independent, so widen by sqrt(windows / independent blocks).
+            val inflate = kotlin.math.sqrt(windows.size.toDouble() / nEff)
+            types.mapIndexed { i, t ->
+                val scale = ySd / sds[i]
+                val beta = reg.coefficients[i + 1] * scale
+                val se = reg.standardErrors[i + 1] * scale * inflate
+                val tStat = if (se > 0 && !se.isNaN()) abs(beta) / se else 0.0
+                val hours = windows.sumOf { it.typeHours.getValue(t) }
+                TypeEffect(
+                    type = t,
+                    meanHoursPerBlock = cols[i].average(),
+                    perHourPct = beta,
+                    stdErrPct = se,
+                    tssPerHour = if (hours > 0) windows.sumOf { it.typeTss.getValue(t) } / hours else null,
+                    evidence = when {
+                        tStat >= 2.5 -> Evidence.CLEAR
+                        tStat >= 1.5 -> Evidence.POSSIBLE
+                        else -> Evidence.UNCLEAR
+                    },
+                )
+            }.sortedByDescending { it.perHourPct }
+        }
+
         return MarkerInsight(
             marker = m.name, description = m.description, unit = m.unit, horizonDays = h, windows = windows.size,
             baselineResponsePct = baseline,
@@ -259,6 +344,7 @@ object InsightsAnalyzer {
             sessionTypes = sessionTypes,
             bestBlocks = pick(windows.sortedByDescending { it.response }),
             worstBlocks = pick(windows.sortedBy { it.response }),
+            typeEffects = typeEffects,
         )
     }
 

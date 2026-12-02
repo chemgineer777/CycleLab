@@ -1,5 +1,7 @@
 package dev.cyclelab.core.report
 
+import dev.cyclelab.core.coach.CoachReport
+import dev.cyclelab.core.coach.FindingKind
 import dev.cyclelab.core.fitness.FitnessReport
 import dev.cyclelab.core.fitness.TrendPoint
 import dev.cyclelab.core.util.Stats
@@ -120,6 +122,8 @@ object TextReport {
         appendLine()
         ins.caveats.forEach { appendLine("  ⚠ $it") }
 
+        r.coach?.let { append(renderCoach(it)) }
+
         h2("Recent rides")
         appendLine(row("Date", "Type", "Min", "TSS", "IF", "NP", "HR", "EF", "Decpl", "°C", width = 11))
         rides.takeLast(15).reversed().forEach {
@@ -127,6 +131,45 @@ object TextReport {
                 it.intensityFactor?.f2() ?: "-", it.normalizedPower?.f0() ?: "-", it.avgHr?.f0() ?: "-",
                 it.efficiencyFactor?.f2() ?: "-", it.decouplingPct?.let { d -> "${d.f1()}%" } ?: "-", it.avgTempC?.f0() ?: "-", width = 11))
         }
+    }
+
+    /** The coach section on its own (also printed by the CLI's `coach` view). */
+    fun renderCoach(c: CoachReport): String = buildString {
+        h2("Coach — ${c.phase.label} phase · ${c.goal.label}")
+        c.notes.forEach { appendLine("  • $it") }
+
+        if (c.responses.isNotEmpty()) {
+            appendLine("\n  What works for you (fitness gain per extra hour in a 4-week block, weighted for ${c.goal.label.lowercase()}):")
+            appendLine(row("  Training", "%/hour", "%/100 TSS", "Evidence", "Last 12 wk", width = 13))
+            c.responses.forEach {
+                appendLine(row("  " + it.type.label, it.perHourPct?.signed2() ?: "-", it.per100TssPct?.signed2() ?: "-",
+                    it.evidence.label, "${it.recentHours.f1()} h", width = 13))
+            }
+        }
+
+        val w = c.week
+        appendLine("\n  This week: ${w.hours.f1()} h, ~${w.tss.f0()} TSS. Mix: " +
+            w.mix.entries.sortedByDescending { it.value }.joinToString { "${it.key.label} ${(it.value * 100).f0()}%" })
+        w.sessions.forEach { appendLine("    – ${it.title} (${it.minutes} min): ${it.detail}") }
+        w.rationale.forEach { appendLine("    · $it") }
+
+        c.load?.let { l ->
+            appendLine("\n  Load: CTL ${l.ctl.f0()} · ATL ${l.atl.f0()} · form ${l.tsb.signed0()} · planned ramp ${l.rampPerWeek.signed1()} CTL/week at ~${l.tssPerHour.f0()} TSS/h")
+        }
+        if (c.upcoming.isNotEmpty()) {
+            appendLine("\n  Events:")
+            c.upcoming.forEach { o ->
+                val proj = if (o.projectedCtl != null && o.projectedTsb != null) " — projected CTL ${o.projectedCtl.f0()}, form ${o.projectedTsb.signed0()}" else ""
+                appendLine("    ${LocalDate.ofEpochDay(o.event.epochDay)} ${o.event.priority.name}  ${o.event.name} (${o.event.focus.label}, ${o.daysToGo} days)$proj")
+                appendLine("      ${o.advice}")
+            }
+        }
+        if (c.findings.isNotEmpty()) {
+            appendLine("\n  Strengths and limiters:")
+            c.findings.forEach { appendLine("    ${when (it.kind) { FindingKind.LIMITER -> "▼"; FindingKind.STRENGTH -> "▲"; FindingKind.NOTE -> "•" }} ${it.title}: ${it.detail}") }
+        }
+        appendLine()
+        c.caveats.forEach { appendLine("  ⚠ $it") }
     }
 
     private fun StringBuilder.h1(s: String) { appendLine(s); appendLine("=".repeat(s.length)) }

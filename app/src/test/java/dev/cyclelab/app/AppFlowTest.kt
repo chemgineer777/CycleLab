@@ -257,7 +257,7 @@ abstract class FlowTestBase {
     /** Top-bar title (a tab title also appears as its bottom-nav label, hence the count). */
     protected fun titleIs(title: String): Boolean {
         val n = compose.onAllNodesWithText(title, useUnmergedTree = true).fetchSemanticsNodes(atLeastOneRootRequired = false).size
-        return if (title in listOf("Trends", "Rides", "Insights", "Settings")) n >= 2 else n >= 1
+        return if (title in listOf("Trends", "Rides", "Coach", "Insights", "Settings")) n >= 2 else n >= 1
     }
 
     /** Lets background work run for [ms] of real time while pumping the main looper. */

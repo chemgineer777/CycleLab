@@ -75,6 +75,26 @@ top-third-vs-bottom-third comparisons, a ridge regression of the training mix, t
 each session type relative to your typical 4-week change, and your best and worst blocks with
 what they contained. It's honest about being correlational — caveats are shown in the app.
 
+**Coach** (its own tab) — tell it what you train for (general fitness, gran fondo, ultra, road
+race, criterium, time trial, climbing, gravel), the hours you have, and your events (A = main goal,
+B = important, C = training race). It then gives you:
+
+- **What works for you** — for each kind of training (endurance, tempo/sweet spot, threshold,
+  VO2max/anaerobic, racing), the fitness gain per extra hour (and per 100 TSS) in a 4-week block of
+  *your* history, other training and starting fitness held fixed, weighted by the markers that
+  matter for your goal, with an evidence level (clear / possible / unclear) that accounts for
+  overlapping blocks.
+- **Phase** — base, build, peak, taper (or recovery after an A event), counted back from your next
+  A event (or a close B event).
+- **Load plan** — weekly TSS for a safe CTL ramp within the time you have, projected day by day to
+  race day: fitness and form on the morning of each event, with a taper (A) or mini-taper (B).
+- **Strengths and limiters** — long-ride readiness, durability at the event's workload, aerobic
+  decoupling, VO2max and anaerobic power relative to FTP, consistency, too much tempo.
+- **This week** — hours, mix and sessions with target watts. The mix starts from standard
+  periodisation for your phase and goal; your own evidence only shifts time *between* intensity
+  types, and only when it's at least "possible", so noise can't send you off doing nothing but
+  intervals.
+
 **Bad data** — on any ride's page: *Ignore power data* (mis-calibrated meter, glitches: the ride
 still counts toward training load from heart rate, but leaves the power curve, FTP, VO2max and
 efficiency) or *Exclude ride* (left out of everything). Both are reversible and the ride stays
@@ -104,10 +124,10 @@ desktop/web version).
 Requirements: JDK 17+ and the Android SDK (Android Studio installs it).
 
 ```bash
-./gradlew :core:test                 # 131 engine tests: known-truth physiology, FIT edge cases, scale, sync vs a fake server
+./gradlew :core:test                 # 151 engine tests: known-truth physiology, FIT edge cases, scale, sync vs a fake server
 ./gradlew :app:assembleDebug         # app/build/outputs/apk/debug/app-debug.apk
 ./gradlew :app:assembleRelease       # minified, signed with the debug key for sideloading
-./gradlew :app:testDebugUnitTest     # 170 app tests: screens, user flows, sync worker + storage integration, upgrade re-analysis
+./gradlew :app:testDebugUnitTest     # 190+ app tests: screens, user flows, sync worker + storage integration, upgrade re-analysis
 tools/fake-icu/e2e.sh                # CLI sync end-to-end against a fake intervals.icu server
 ```
 
@@ -129,7 +149,8 @@ cli/build/install/cyclelab/bin/cyclelab generate-sample /tmp/sample   # syntheti
 ```
 
 Options: `--weight`, `--ftp`, `--lthr`, `--maxhr`, `--tz`, `--cache <file>` (only parse new files
-next time), `--json <file>` (full machine-readable analysis).
+next time), `--json <file>` (full machine-readable analysis). Coach: `--goal gran_fondo`,
+`--hours 9`, `--event "2027-06-15,A,gran_fondo,6,Dragon Ride;2027-05-04,B,road_race"`.
 
 Sync from intervals.icu into a folder (incremental on re-runs), then analyse it:
 

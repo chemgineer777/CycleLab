@@ -1,5 +1,8 @@
 package dev.cyclelab.core.fitness
 
+import dev.cyclelab.core.coach.CoachReport
+import dev.cyclelab.core.coach.GoalFocus
+import dev.cyclelab.core.coach.TargetEvent
 import dev.cyclelab.core.insights.InsightsReport
 import dev.cyclelab.core.metrics.SessionType
 import kotlinx.serialization.Serializable
@@ -29,6 +32,12 @@ data class AthleteSettings(
     val hrReferencePower: Double? = null,
     /** Time zone used to bucket rides into days. */
     val zoneId: String = java.time.ZoneId.systemDefault().id,
+    /** What you're generally training for (the coach weighs fitness markers by it). */
+    val goal: GoalFocus = GoalFocus.GENERAL_FITNESS,
+    /** Hours a week you can train; null = plan around what you've been riding recently. */
+    val weeklyHoursAvailable: Double? = null,
+    /** Events you're training for. */
+    val events: List<TargetEvent> = emptyList(),
 )
 
 @Serializable
@@ -170,4 +179,6 @@ data class FitnessReport(
     val temperature: TemperatureAnalysis,
     val fatigue: FatigueAnalysis,
     val insights: InsightsReport,
+    /** Personal coaching: what works for you, your training phase and this week's plan. */
+    val coach: CoachReport? = null,
 )

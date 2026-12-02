@@ -394,7 +394,7 @@ class FabricatedDataUiTest(private val dataset: String, private val screen: Stri
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     companion object {
-        val screens = listOf("trends", "trendsAll", "rides", "insights", "detail", "settings")
+        val screens = listOf("trends", "trendsAll", "rides", "coach", "insights", "detail", "settings")
 
         @JvmStatic
         @ParameterizedRobolectricTestRunner.Parameters(name = "{0}-{1}")
@@ -413,6 +413,19 @@ class FabricatedDataUiTest(private val dataset: String, private val screen: Stri
                         "trends", "trendsAll" -> TrendsScreen(d.report, loading = false, onImport = {}, onDemo = {})
                         "rides" -> RidesScreen(d.report) {}
                         "insights" -> InsightsScreen(d.report)
+                        "coach" -> {
+                            // Re-analyse with a goal and events so every coach section renders.
+                            val today = LocalDate.now(ZoneOffset.UTC)
+                            val athlete = AthleteSettings(
+                                goal = dev.cyclelab.core.coach.GoalFocus.GRAN_FONDO,
+                                events = listOf(
+                                    dev.cyclelab.core.coach.TargetEvent("a", "Big Fondo", today.plusDays(50).toEpochDay(), durationHours = 6.0),
+                                    dev.cyclelab.core.coach.TargetEvent("b", "Club race", today.plusDays(20).toEpochDay(), dev.cyclelab.core.coach.EventPriority.B, dev.cyclelab.core.coach.GoalFocus.ROAD_RACE),
+                                ),
+                            )
+                            val r = FitnessAnalyzer.analyze(d.summaries.values.toList(), athlete.copy(zoneId = "UTC", weightKg = if (dataset == "weightUnset") null else 72.0))
+                            dev.cyclelab.app.ui.screens.CoachScreen(r, athlete, { _, _ -> }, {}, {})
+                        }
                         "detail" -> RideDetailScreen(d.detailId, d.report, d.summaries[d.detailId]) { d.load(it) }
                         "detailMissingFit" -> RideDetailScreen(d.detailId, d.report, d.summaries[d.detailId]) { null }
                         "settings" -> SettingsScreen(
