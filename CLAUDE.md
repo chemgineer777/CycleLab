@@ -120,11 +120,14 @@ Run `tools/setup-dev-env.sh` in a fresh Linux container first. Environment gotch
   `@GraphicsMode(NATIVE)` + `robolectric.pixelCopyRenderMode=hardware`.
 - Bytecode targets Java 17 (no toolchain download); JDK 21 runs Gradle 8.14.3.
 
-Debug APKs are signed with the container's debug keystore (SHA-256 `0128a4c5…3a7ff0`). **A new
-container has a different debug key** — an APK built there won't install over the owner's existing app
-without uninstalling (which deletes data). Before shipping from a new environment, either copy
-`~/.android/debug.keystore` from a machine that has it, or set up a proper release keystore and have the
-owner do one uninstall/reinstall (and re-sync).
+**Signing (from v0.2.0):** builds are signed with a permanent personal key, SHA-256
+`bd711c3e…63d27b`. It lives in `signing/` (`cyclelab-release.jks` + `keystore.properties`), which is
+**gitignored — never commit it, the repo is public**. The owner keeps a private copy
+(`CycleLab-signing-key-KEEP-PRIVATE.zip`). In a new container, ask the owner to upload that zip and unzip
+it into `signing/` before building; `app/build.gradle.kts` then signs debug and release builds with it.
+Without it, builds fall back to the container's own debug key and **will not install over the owner's
+app** (an uninstall would delete their on-phone rides). v0.1.0 was signed with an old container debug
+key (`0128a4c5…3a7ff0`) that no longer exists, so moving to v0.2.0 needed one uninstall + re-sync.
 
 ## 6. How it was tested
 

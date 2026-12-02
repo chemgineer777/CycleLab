@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -13,16 +15,33 @@ android {
         applicationId = "dev.cyclelab.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
     }
 
+    // Permanent personal signing key, kept OUT of git (signing/ is ignored; the repo is public).
+    // When present, every build (debug and release) is signed with it, so updates always install
+    // over the previous version. Without it, builds fall back to this machine's debug key.
+    val keyProps = rootProject.file("signing/keystore.properties")
+    val cyclelabKey = if (keyProps.exists()) {
+        val p = Properties().apply { keyProps.inputStream().use { load(it) } }
+        signingConfigs.create("cyclelab") {
+            storeFile = rootProject.file("signing/" + p.getProperty("storeFile"))
+            storePassword = p.getProperty("storePassword")
+            keyAlias = p.getProperty("keyAlias")
+            keyPassword = p.getProperty("keyPassword")
+        }
+    } else null
+
     buildTypes {
+        debug {
+            if (cyclelabKey != null) signingConfig = cyclelabKey
+        }
         release {
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             // Sideloading a personal build: sign with the debug key so `assembleRelease` installs directly.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = cyclelabKey ?: signingConfigs.getByName("debug")
         }
     }
 

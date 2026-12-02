@@ -8,3 +8,6 @@ captures/
 .kotlin/
 dist/
 .claude/
+
+# Release signing key: never commit (public repo). Keep a private backup.
+signing/
