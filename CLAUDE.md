@@ -111,16 +111,17 @@ Key files:
 
 | Command | What |
 |---|---|
-| `./gradlew :core:test` | 151 engine tests (known-truth physiology, FIT edge cases, scale, sync vs fake server, exclusion) |
-| `./gradlew :app:testDebugUnitTest -ProboDir=<dir>` | 172 app tests (screens, flows, sync worker, storage, re-analysis) |
+| `./gradlew :core:test` | 153 engine tests (known-truth physiology, FIT edge cases, scale, sync vs fake server, exclusion) |
+| `./gradlew :app:testDebugUnitTest -ProboDir=<dir>` | 191 app tests (screens, flows, sync worker, storage, re-analysis) |
 | `tools/fake-icu/e2e.sh` | CLI sync end-to-end against a Python fake intervals.icu |
 | `./gradlew :app:assembleDebug` | `app/build/outputs/apk/debug/app-debug.apk` |
 | `./gradlew :cli:installDist` | `cli/build/install/cyclelab/bin/cyclelab` |
 
-Status at handover: all core tests pass; app suite 170–172/172. **Two flow tests are timing-sensitive under
-full-suite load** (`DemoFlowTest.freshInstall_demo_trends_rides_detail_back`,
-`ImportFlowTest.sendMultiple_withMissingFile_importsTheOthers` — they pass in isolation; the UI consumes
-snackbar messages on display, and the tests' message collector can miss them).
+Status: core 153 tests, app 191 tests, all passing in isolation. **Timing-sensitive under full-suite load**
+(re-run alone before treating as real): `DemoFlowTest.freshInstall_demo_trends_rides_detail_back`,
+`ImportFlowTest.sendMultiple_withMissingFile_importsTheOthers` / `sendMultiple_withVanishedContentUri_importsTheOthers`
+(the UI consumes snackbar messages on display and the tests' collector can miss them), and
+`ScalePerformanceTest.analyzeFiveYearsUnderTwoSecondsAndNotQuadratic` (time ratio ~3.0 alone, can exceed 5 under load).
 
 Run `tools/setup-dev-env.sh` in a fresh Linux container first. Environment gotchas it handles:
 
