@@ -90,7 +90,20 @@ Key files:
    personalise (test: ≤1 in 6). Load is capped by available hours (or ~15% above usual hours).
 10. **No text fields inside `AlertDialog`** — under Robolectric they never go idle (tests hang).
    Editors are inline (see `CoachScreen`'s goal/event editors).
-11. **Garmin's official API** is business-only → intervals.icu (basic auth `API_KEY:<key>`, athlete `0` = me,
+11. **Keep `core/` portable to iOS (Kotlin Multiplatform).** The owner may want an iOS version later;
+   `core/` should then move to KMP as a lift-and-shift, not a rewrite. In **new or changed** engine code:
+   - no `java.*` / `javax.*` APIs: use `kotlinx-datetime` style epoch days / plain Kotlin for dates,
+     `kotlin.math`, Kotlin collections; no `java.io.File`, streams, `java.net` or `java.util.*`;
+   - no `String.format` / `"%.1f".format(...)` (JVM-only): use a small common formatting helper;
+   - keep anything platform-specific (FIT decoding, files, gzip/zip, HTTP, system time zone) behind a
+     small interface at the edge, so pure logic never touches it;
+   - kotlinx.serialization is fine (it's multiplatform).
+   Existing JVM-only code (the porting backlog, don't add to it): `fit/FitParser.kt` and
+   `sample/SampleSeason.kt` (Garmin Java FIT SDK, java.io, zip), `sync/IntervalsIcuClient.kt` (java.net),
+   `java.time` in `FitnessAnalyzer`, `InsightsAnalyzer`, `CoachAnalyzer`, `SyncEngine`, `FitnessReport`,
+   `Ride`, `TextReport`; `String.format` in `CoachAnalyzer`, `InsightsAnalyzer`, `TextReport`. When
+   touching one of these anyway, prefer moving it toward the portable form.
+12. **Garmin's official API** is business-only → intervals.icu (basic auth `API_KEY:<key>`, athlete `0` = me,
    `/api/v1/athlete/{id}/activities?oldest&newest`, `/api/v1/activity/{id}/file` gzip). Strava-sourced
    activities can't be downloaded.
 
