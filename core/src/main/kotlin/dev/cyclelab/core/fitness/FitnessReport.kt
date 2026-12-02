@@ -176,6 +176,10 @@ data class FitnessReport(
     val powerCurveRecent: Map<Int, Int>,
     val powerCurvePrevious: Map<Int, Int>,
     val powerCurveAllTime: Map<Int, Int>,
+    /** Which ride set each point of the curves above (duration -> ride id), so a value can be opened. */
+    val powerCurveRecentRides: Map<Int, String> = emptyMap(),
+    val powerCurvePreviousRides: Map<Int, String> = emptyMap(),
+    val powerCurveAllTimeRides: Map<Int, String> = emptyMap(),
     val temperature: TemperatureAnalysis,
     val fatigue: FatigueAnalysis,
     val insights: InsightsReport,

@@ -16,6 +16,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.runtime.remember
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -44,7 +51,7 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 
 @Composable
-fun TrendsScreen(report: FitnessReport?, loading: Boolean, onImport: () -> Unit, onDemo: () -> Unit) {
+fun TrendsScreen(report: FitnessReport?, loading: Boolean, onImport: () -> Unit, onDemo: () -> Unit, onOpenRide: (String) -> Unit = {}) {
     if (report == null) {
         if (!loading) EmptyState(onImport, onDemo)
         return
@@ -143,7 +150,7 @@ fun TrendsScreen(report: FitnessReport?, loading: Boolean, onImport: () -> Unit,
                 )
             }
         }
-        if (hasPower) item { PowerCurveCard(report) }
+        if (hasPower) item { PowerCurveCard(report, onOpenRide) }
         if (hasPower) item {
             SectionCard("Weekly hours by power zone") {
                 val weeks = report.weekly.filter { it.weekStartEpochDay >= from }.takeLast(52)
@@ -161,11 +168,13 @@ fun TrendsScreen(report: FitnessReport?, loading: Boolean, onImport: () -> Unit,
 }
 
 @Composable
-fun PowerCurveCard(report: FitnessReport) {
+fun PowerCurveCard(report: FitnessReport, onOpenRide: (String) -> Unit = {}) {
     val cc = LocalChartColors.current
     fun toPoints(m: Map<Int, Int>) = m.entries.sortedBy { it.key }.map { ChartPoint(log10(it.key.toDouble()), it.value.toDouble()) }
     val ticks = listOf(5, 60, 300, 1200, 3600).map { log10(it.toDouble()) }
-    SectionCard("Power curve", subtitle = "Best average power for each duration.") {
+    // Duration picked on the chart; its row is highlighted in the table below.
+    var selected by rememberSaveable { mutableStateOf<Int?>(null) }
+    SectionCard("Power curve", subtitle = "Best average power for each duration. Tap a number below to open the ride that set it.") {
         LineChart(
             listOf(
                 LineSeries("Last 6 weeks", toPoints(report.powerCurveRecent), cc.s1),
@@ -175,7 +184,70 @@ fun PowerCurveCard(report: FitnessReport) {
             xLabel = { Fmt.durationSec(10.0.pow(it).roundToInt()) },
             tooltipY = { "${it.roundToInt()} W" },
             xTicks = ticks, height = 200.dp,
+            onSelectX = { x -> selected = x?.let { 10.0.pow(it).roundToInt() } },
         )
+        BestEffortsTable(report, selected, onOpenRide)
+    }
+}
+
+/** "3 Oct" this year, "3 Oct ’24" otherwise - all-time records can be years old. */
+private fun shortDate(epochDay: Long): String {
+    val y = java.time.LocalDate.ofEpochDay(epochDay).year
+    return if (y == java.time.LocalDate.now().year) Fmt.day(epochDay) else "${Fmt.day(epochDay)} ’${(y % 100).toString().padStart(2, '0')}"
+}
+
+/** Durations listed under the power curve (plus whatever duration is picked on the chart). */
+private val BEST_EFFORT_DURATIONS = listOf(5, 15, 30, 60, 120, 300, 600, 1200, 1800, 3600, 7200)
+
+@Composable
+private fun BestEffortsTable(report: FitnessReport, selected: Int?, onOpenRide: (String) -> Unit) {
+    val dayOf = remember(report) { report.rides.associate { it.id to it.epochDay } }
+    val durations = (BEST_EFFORT_DURATIONS + listOfNotNull(selected)).distinct().sorted()
+        .filter { it in report.powerCurveAllTime }
+    if (durations.isEmpty()) return
+    val columns = listOf(
+        "Last 6 wk" to (report.powerCurveRecent to report.powerCurveRecentRides),
+        "6 wk before" to (report.powerCurvePrevious to report.powerCurvePreviousRides),
+        "All time" to (report.powerCurveAllTime to report.powerCurveAllTimeRides),
+    )
+    Spacer(Modifier.height(10.dp))
+    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+        Text("Best", Modifier.weight(0.8f), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        columns.forEach { (label, _) ->
+            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+    durations.forEach { d ->
+        val highlight = d == selected
+        Row(
+            Modifier.fillMaxWidth()
+                .then(if (highlight) Modifier.background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(6.dp)) else Modifier)
+                .padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(Fmt.durationSec(d), Modifier.weight(0.8f).padding(start = 4.dp), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+            columns.forEach { (_, curve) ->
+                val (watts, rides) = curve
+                val w = watts[d]
+                val id = rides[d]
+                val day = id?.let { dayOf[it] }
+                Column(
+                    Modifier.weight(1f)
+                        .then(
+                            if (w != null && id != null && day != null) Modifier.clickable(
+                                onClickLabel = "Open ride from ${Fmt.fullDate(day)}",
+                                role = Role.Button,
+                            ) { onOpenRide(id) } else Modifier,
+                        )
+                        .padding(vertical = 4.dp),
+                ) {
+                    Text(w?.let { "$it W" } ?: "–", style = MaterialTheme.typography.bodySmall,
+                        color = if (id != null && day != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        fontWeight = if (id != null && day != null) FontWeight.Medium else FontWeight.Normal)
+                    if (day != null) Text(shortDate(day), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
     }
 }
 

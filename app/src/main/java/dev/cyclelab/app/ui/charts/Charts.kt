@@ -101,6 +101,8 @@ fun LineChart(
     dateAxis: Boolean = false,
     /** Don't draw a line across x gaps larger than this (e.g. a months-long break in riding). */
     breakGapX: Double? = null,
+    /** Called with the x of the point the user taps or drags to (null when the selection is cleared). */
+    onSelectX: ((Double?) -> Unit)? = null,
 ) {
     val cc = LocalChartColors.current
     val tm = rememberTextMeasurer()
@@ -109,6 +111,8 @@ fun LineChart(
     var selX by remember(series) { mutableStateOf<Float?>(null) }
     val all = series.flatMap { it.points }
     if (all.isEmpty()) { EmptyChart(height); return }
+    // Plot bounds from the last draw (not state: writing them never triggers recomposition).
+    val plotX = remember { FloatArray(2) }
 
     val xMin = all.minOf { it.x }; val xMax = all.maxOf { it.x }.let { if (it == xMin) xMin + 1 else it }
     var yMin = all.minOf { it.y }; var yMax = all.maxOf { it.y }
@@ -134,15 +138,24 @@ fun LineChart(
             Modifier
                 .fillMaxWidth()
                 .height(height)
-                .pointerInput(series) { detectTapGestures { selX = if (selX == null) it.x else null } }
                 .pointerInput(series) {
-                    detectHorizontalDragGestures(onDragEnd = { }) { change, _ -> selX = change.position.x }
+                    detectTapGestures {
+                        selX = if (selX == null) it.x else null
+                        onSelectX?.invoke(selX?.let { x -> nearestPointX(all, x, plotX, xMin, xMax) })
+                    }
+                }
+                .pointerInput(series) {
+                    detectHorizontalDragGestures(onDragEnd = { }) { change, _ ->
+                        selX = change.position.x
+                        onSelectX?.invoke(nearestPointX(all, change.position.x, plotX, xMin, xMax))
+                    }
                 }
         ) {
             val yLabW = yTicks.maxOfOrNull { tm.measure(yLabel(it), labelStyle).size.width }?.toFloat() ?: 0f
             val left = yLabW + 8f
             val bottom = size.height - tm.measure("0", labelStyle).size.height - 6f
             val right = size.width - 4f
+            plotX[0] = left; plotX[1] = right
             fun px(x: Double) = (left + (x - xMin) / (xMax - xMin) * (right - left)).toFloat()
             fun py(y: Double) = (bottom - (y - yMin) / (yMax - yMin) * (bottom - PAD_TOP)).toFloat()
 
@@ -212,6 +225,14 @@ fun LineChart(
         }
         if (series.size > 1) Legend(series.map { it.name to it.color })
     }
+}
+
+/** The data x nearest to a pixel position, using the plot bounds from the last draw. */
+private fun nearestPointX(all: List<ChartPoint>, sx: Float, plotX: FloatArray, xMin: Double, xMax: Double): Double? {
+    val (left, right) = plotX[0] to plotX[1]
+    if (right <= left) return null
+    val target = xMin + (sx - left) / (right - left) * (xMax - xMin)
+    return all.minByOrNull { abs(it.x - target) }?.x
 }
 
 private fun DrawScope.drawTooltip(

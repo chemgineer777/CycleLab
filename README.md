@@ -63,7 +63,8 @@ threshold, VO2max, anaerobic, race/group…), and:
 **Over time** — CTL/ATL/TSB (fitness/fatigue/form), estimated FTP (critical-power fit to the upper
 envelope of your rolling 3–30 min bests), W′, VO2max (10.8 × 5-min W/kg + 7, plus Garmin's own
 figure when the device records it), efficiency factor, HR at a reference power, weekly zone
-distribution, power curve now vs 6 weeks ago vs all time.
+distribution, power curve now vs 6 weeks ago vs all time — with a best-efforts table under it
+where every number opens the ride that set it.
 
 **Temperature** — across rides, HR-at-reference-power, EF and decoupling are regressed on average
 temperature while controlling for fitness (CTL) or ride length, plus a table by temperature band.

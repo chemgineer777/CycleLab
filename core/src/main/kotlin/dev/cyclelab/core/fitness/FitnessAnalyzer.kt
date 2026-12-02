@@ -127,9 +127,11 @@ object FitnessAnalyzer {
         val fatigue = fatigueAnalysis(dated, rollingCurves, endDay)
 
         // ---- Power curves ---------------------------------------------------------------------
-        fun curveBetween(from: Long, to: Long) = maxCurve(dated.filter { it.day in from..to }.map { it.summary.mmp })
-        val recent = curveBetween(endDay - RECENT_DAYS + 1, endDay)
-        val previous = curveBetween(endDay - 2 * RECENT_DAYS + 1, endDay - RECENT_DAYS)
+        fun ridesBetween(from: Long, to: Long) = dated.filter { it.day in from..to }
+        val recentRides = ridesBetween(endDay - RECENT_DAYS + 1, endDay)
+        val previousRides = ridesBetween(endDay - 2 * RECENT_DAYS + 1, endDay - RECENT_DAYS)
+        val recent = maxCurve(recentRides.map { it.summary.mmp })
+        val previous = maxCurve(previousRides.map { it.summary.mmp })
         val allTime = maxCurve(dated.map { it.summary.mmp })
 
         val lastPmc = pmc.lastOrNull()
@@ -210,6 +212,9 @@ object FitnessAnalyzer {
             powerCurveRecent = recent,
             powerCurvePrevious = previous,
             powerCurveAllTime = allTime,
+            powerCurveRecentRides = curveSources(recentRides),
+            powerCurvePreviousRides = curveSources(previousRides),
+            powerCurveAllTimeRides = curveSources(dated),
             temperature = temperature,
             fatigue = fatigue,
             insights = insights,
@@ -218,6 +223,16 @@ object FitnessAnalyzer {
     }
 
     // ---------------------------------------------------------------------------------------------
+
+    /** For each duration, the ride holding the best power (the earliest one on a tie). Same points as [maxCurve]. */
+    fun curveSources(rides: List<DatedRide>): Map<Int, String> {
+        val best = HashMap<Int, Int>()
+        val src = HashMap<Int, String>()
+        for (r in rides.sortedBy { it.summary.startEpochSec }) for ((d, w) in r.summary.mmp) {
+            if (w > (best[d] ?: 0)) { best[d] = w; src[d] = r.summary.id }
+        }
+        return src
+    }
 
     fun maxCurve(curves: List<Map<Int, Int>>): Map<Int, Int> {
         val out = sortedMapOf<Int, Int>()

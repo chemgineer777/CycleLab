@@ -178,7 +178,8 @@ private fun CycleLabUi(vm: AppViewModel) {
         NavHost(nav, startDestination = Tab.Trends.route, modifier = Modifier.padding(padding).fillMaxSize()) {
             composable(Tab.Trends.route) {
                 Refreshable(syncRunning, vm::syncNow) {
-                    TrendsScreen(analysis.report, loading = !loaded || analysis.computing, onImport = openPicker, onDemo = vm::loadDemoData)
+                    TrendsScreen(analysis.report, loading = !loaded || analysis.computing, onImport = openPicker, onDemo = vm::loadDemoData,
+                        onOpenRide = { id -> nav.navigate("ride/$id") })
                 }
             }
             composable(Tab.Rides.route) {
