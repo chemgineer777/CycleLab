@@ -222,6 +222,7 @@ private fun CycleLabUi(vm: AppViewModel) {
                     id, analysis.report, analysis.summaries[id],
                     onSetExcluded = { vm.setRideExcluded(id, it) },
                     onSetPowerIgnored = { vm.setRidePowerIgnored(id, it) },
+                    onOpenRide = { other -> nav.navigate("ride/$other") },
                     loadRide = vm::loadRide,
                 )
             }

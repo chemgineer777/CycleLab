@@ -121,6 +121,11 @@ object Fmt {
     fun day(epochDay: Long): String = LocalDate.ofEpochDay(epochDay).format(dayMonth)
     fun month(epochDay: Long): String = LocalDate.ofEpochDay(epochDay).format(monthYear)
     fun fullDate(epochDay: Long): String = LocalDate.ofEpochDay(epochDay).format(full)
+    /** "3 Oct" this year, "3 Oct ’24" otherwise (records can be years old). */
+    fun shortDate(epochDay: Long): String {
+        val y = LocalDate.ofEpochDay(epochDay).year
+        return if (y == LocalDate.now().year) day(epochDay) else "${day(epochDay)} ’${(y % 100).toString().padStart(2, '0')}"
+    }
     fun duration(min: Double): String = "%d:%02d".format((min / 60).toInt(), (min % 60).toInt())
     fun durationSec(sec: Int): String = when {
         sec < 60 -> "${sec}s"

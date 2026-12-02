@@ -190,12 +190,6 @@ fun PowerCurveCard(report: FitnessReport, onOpenRide: (String) -> Unit = {}) {
     }
 }
 
-/** "3 Oct" this year, "3 Oct ’24" otherwise - all-time records can be years old. */
-private fun shortDate(epochDay: Long): String {
-    val y = java.time.LocalDate.ofEpochDay(epochDay).year
-    return if (y == java.time.LocalDate.now().year) Fmt.day(epochDay) else "${Fmt.day(epochDay)} ’${(y % 100).toString().padStart(2, '0')}"
-}
-
 /** Durations listed under the power curve (plus whatever duration is picked on the chart). */
 private val BEST_EFFORT_DURATIONS = listOf(5, 15, 30, 60, 120, 300, 600, 1200, 1800, 3600, 7200)
 
@@ -244,7 +238,7 @@ private fun BestEffortsTable(report: FitnessReport, selected: Int?, onOpenRide: 
                     Text(w?.let { "$it W" } ?: "–", style = MaterialTheme.typography.bodySmall,
                         color = if (id != null && day != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                         fontWeight = if (id != null && day != null) FontWeight.Medium else FontWeight.Normal)
-                    if (day != null) Text(shortDate(day), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (day != null) Text(Fmt.shortDate(day), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }

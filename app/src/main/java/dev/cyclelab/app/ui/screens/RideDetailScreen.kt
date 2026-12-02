@@ -15,6 +15,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,6 +67,8 @@ fun RideDetailScreen(
     summary: RideSummary?,
     onSetExcluded: (Boolean) -> Unit = {},
     onSetPowerIgnored: (Boolean) -> Unit = {},
+    /** Open another ride (e.g. the one holding an all-time best). */
+    onOpenRide: (String) -> Unit = {},
     loadRide: suspend (String) -> Ride?,
 ) {
     val row = report?.rides?.firstOrNull { it.id == id }
@@ -187,7 +198,8 @@ fun RideDetailScreen(
             }
         }
         if (summary.mmp.isNotEmpty()) item {
-            SectionCard("Power curve", subtitle = "This ride vs your all-time best") {
+            var selected by rememberSaveable(id) { mutableStateOf<Int?>(null) }
+            SectionCard("Power curve", subtitle = "This ride vs your all-time best. Tap an all-time number to open the ride that set it.") {
                 fun pts(m: Map<Int, Int>) = m.entries.sortedBy { it.key }.map { ChartPoint(log10(it.key.toDouble()), it.value.toDouble()) }
                 LineChart(
                     listOf(
@@ -197,10 +209,62 @@ fun RideDetailScreen(
                     ),
                     xLabel = { Fmt.durationSec(10.0.pow(it).roundToInt()) }, tooltipY = { "${it.roundToInt()} W" },
                     xTicks = listOf(5, 60, 300, 1200, 3600).map { log10(it.toDouble()) },
+                    onSelectX = { x -> selected = x?.let { 10.0.pow(it).roundToInt() } },
                 )
+                RideBestsTable(id, summary, report, selected, countsInBests = !row.excluded && !row.powerIgnored, onOpenRide)
             }
         }
         item { Spacer(Modifier.height(24.dp)) }
+    }
+}
+
+private val RIDE_BEST_DURATIONS = listOf(5, 15, 30, 60, 120, 300, 600, 1200, 1800, 3600, 7200)
+
+/** This ride's bests next to the all-time bests; an all-time value opens the ride that holds it. */
+@Composable
+private fun RideBestsTable(id: String, summary: RideSummary, report: FitnessReport, selected: Int?, countsInBests: Boolean, onOpenRide: (String) -> Unit) {
+    val dayOf = remember(report) { report.rides.associate { it.id to it.epochDay } }
+    val durations = (RIDE_BEST_DURATIONS + listOfNotNull(selected)).distinct().sorted().filter { it in summary.mmp }
+    if (durations.isEmpty()) return
+    Spacer(Modifier.height(10.dp))
+    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+        listOf("Best" to 0.7f, "This ride" to 1f, "All time" to 1.2f).forEach { (h, w) ->
+            Text(h, Modifier.weight(w), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+    durations.forEach { d ->
+        val mine = summary.mmp.getValue(d)
+        val best = report.powerCurveAllTime[d]
+        val holder = report.powerCurveAllTimeRides[d]
+        val holderDay = holder?.let { dayOf[it] }
+        // Ties count as a record too: this ride equals the best even if an earlier ride holds it.
+        val isRecord = countsInBests && best != null && mine >= best
+        Row(
+            Modifier.fillMaxWidth()
+                .then(if (d == selected) Modifier.background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(6.dp)) else Modifier)
+                .padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(Fmt.durationSec(d), Modifier.weight(0.7f).padding(start = 4.dp), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+            Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
+                Text("$mine W", style = MaterialTheme.typography.bodySmall)
+                Text(if (!countsInBests) "not counted" else if (isRecord) "★ all-time best" else best?.let { "${(100.0 * mine / it).roundToInt()}% of best" } ?: "",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isRecord) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            val linkable = best != null && holder != null && holderDay != null && holder != id
+            Column(
+                Modifier.weight(1.2f)
+                    .then(if (linkable) Modifier.clickable(onClickLabel = "Open ride from ${Fmt.fullDate(holderDay!!)}", role = Role.Button) { onOpenRide(holder!!) } else Modifier)
+                    .padding(vertical = 4.dp),
+            ) {
+                Text(best?.let { "$it W" } ?: "–", style = MaterialTheme.typography.bodySmall,
+                    color = if (linkable) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    fontWeight = if (linkable) FontWeight.Medium else FontWeight.Normal)
+                if (holderDay != null) Text(if (holder == id) "this ride" else Fmt.shortDate(holderDay),
+                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
     }
 }
 
