@@ -178,11 +178,21 @@ object InsightsAnalyzer {
             val typeHours: Map<TrainingType, Double>, val typeTss: Map<TrainingType, Double>,
         )
         val windows = ArrayList<Window>()
+        // Rides sorted by day once, so each window is a binary-searched slice rather than a scan of the
+        // whole history (which made this quadratic in the number of rides).
+        val byDay = rides.sortedBy { it.day }
+        val dayKeys = LongArray(byDay.size) { byDay[it].day }
+        fun lowerBound(day: Long): Int {
+            var lo = 0; var hi = dayKeys.size
+            while (lo < hi) { val mid = (lo + hi) ushr 1; if (dayKeys[mid] < day) lo = mid + 1 else hi = mid }
+            return lo
+        }
+        val typesPresent = rides.mapTo(HashSet()) { it.metrics.sessionType }
         var d = firstDay
         while (d + h + ADAPTATION_LAG_DAYS <= endDay) {
             val resp = response(d)
             if (resp != null) {
-                val rs = rides.filter { it.day >= d && it.day < d + h }
+                val rs = byDay.subList(lowerBound(d), lowerBound(d + h))
                 val zoneH = (0 until 7).map { z -> rs.sumOf { it.metrics.powerZoneSec[z] } / 3600.0 }
                 val totalH = rs.sumOf { it.summary.movingSec } / 3600.0
                 val counts = rs.groupingBy { it.metrics.sessionType }.eachCount()
@@ -200,7 +210,7 @@ object InsightsAnalyzer {
                     "Starting CTL (fitness)" to (ctl[d] ?: 0.0),
                     "CTL ramp over block" to ((ctl[d + h] ?: 0.0) - (ctl[d] ?: 0.0)),
                 )
-                for (t in SessionType.entries) if (rides.any { it.metrics.sessionType == t }) features["${t.label} sessions"] = (counts[t] ?: 0).toDouble()
+                for (t in SessionType.entries) if (t in typesPresent) features["${t.label} sessions"] = (counts[t] ?: 0).toDouble()
 
                 val block = TrainingBlock(
                     startDay = d, endDay = d + h - 1, responsePct = resp, rides = rs.size, hours = totalH,
@@ -458,9 +468,13 @@ object InsightsAnalyzer {
 
     private fun rollingMedianSeries(points: List<TrendPoint>, days: Int, minPoints: Int, from: Long, to: Long): Map<Long, Double> {
         val out = HashMap<Long, Double>()
+        // Sliding window over day-sorted points (a per-day scan of all points was quadratic).
+        val sorted = points.sortedBy { it.epochDay }
+        var lo = 0; var hi = 0
         for (d in from..to) {
-            val w = points.filter { it.epochDay in (d - days + 1)..d }.map { it.value }
-            if (w.size >= minPoints) out[d] = Stats.median(w)
+            while (hi < sorted.size && sorted[hi].epochDay <= d) hi++
+            while (lo < hi && sorted[lo].epochDay < d - days + 1) lo++
+            if (hi - lo >= minPoints) out[d] = Stats.median(sorted.subList(lo, hi).map { it.value })
         }
         return out
     }

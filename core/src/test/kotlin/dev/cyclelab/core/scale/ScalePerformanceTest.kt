@@ -28,9 +28,10 @@ class ScalePerformanceTest {
         return mx.getThreadAllocatedBytes(id) - a
     }
 
-    private fun timeMs(reps: Int = 3, block: () -> Unit): Long {
+    /** Fastest of [reps] runs: background load only ever adds time, so the minimum is the steadiest estimate. */
+    private fun timeMs(reps: Int = 5, block: () -> Unit): Long {
         val times = (0 until reps).map { val t = System.nanoTime(); block(); (System.nanoTime() - t) / 1_000_000 }
-        return times.sorted()[reps / 2]
+        return times.min()
     }
 
     private fun today(rs: List<RideSummary>) = LocalDate.ofEpochDay(rs.maxOf { it.startEpochSec } / 86400 + 1)
@@ -40,8 +41,8 @@ class ScalePerformanceTest {
     fun measure(): List<Point> {
         val all = ScaleRider.summaries(cfg).sortedBy { it.startEpochSec }
         println("generated ${all.size} rides over ${(all.last().startEpochSec - all.first().startEpochSec) / 86400 / 365.25} years")
-        // warm-up (JIT)
-        FitnessAnalyzer.analyze(all.take(300), settings, today(all.take(300)))
+        // warm-up (JIT), on the full history so every code path is compiled before timing
+        repeat(2) { FitnessAnalyzer.analyze(all, settings, today(all)) }
         return listOf(250, 500, 1000, 1500, 2000).filter { it <= all.size }.map { n ->
             val rs = all.take(n)
             val t = today(rs)

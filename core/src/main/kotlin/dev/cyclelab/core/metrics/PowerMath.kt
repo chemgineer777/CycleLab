@@ -2,6 +2,7 @@ package dev.cyclelab.core.metrics
 
 import kotlin.math.exp
 import kotlin.math.pow
+import kotlin.math.roundToInt
 
 /** Low-level array maths shared by the per-ride analysers. */
 object PowerMath {
@@ -58,6 +59,55 @@ object PowerMath {
         val ps = prefixSums(p)
         val out = LinkedHashMap<Int, Int>()
         for (d in durations) bestAverage(ps, d)?.let { out[d] = it }
+        return out
+    }
+
+    /** Above this, a 1 s reading is a glitch for any rider (elite track sprinters peak around 2,500 W). */
+    const val MAX_PLAUSIBLE_W = 3000
+    private const val SPIKE_CONTEXT_SEC = 3
+    private const val SPIKE_MIN_EXCESS_W = 500
+    private const val SPIKE_MAX_RUN_SEC = 3
+
+    /**
+     * Removes power-meter spikes: an isolated run of 1-3 readings, each more than double the power on
+     * *both* sides of the run (the higher of the 3 s before and the 3 s after) and at least 500 W above it.
+     * Real efforts ramp up and down over seconds, so the power beside a genuine sprint peak is close to
+     * it; a glitch stands alone. Spikes take the surrounding power; anything over [MAX_PLAUSIBLE_W]
+     * is always treated as a glitch.
+     */
+    fun despike(p: IntArray): IntArray {
+        if (p.size < 2) return p
+        val out = p.copyOf()
+        fun meanOf(from: Int, to: Int): Double? {
+            val a = from.coerceAtLeast(0); val b = to.coerceAtMost(p.size - 1)
+            if (a > b) return null
+            var sum = 0.0
+            for (j in a..b) sum += minOf(p[j], MAX_PLAUSIBLE_W)
+            return sum / (b - a + 1)
+        }
+        var i = 0
+        while (i < p.size) {
+            var fixed = 0
+            for (len in 1..SPIKE_MAX_RUN_SEC) {
+                val end = i + len - 1
+                if (end >= p.size) break
+                val context = listOfNotNull(meanOf(i - SPIKE_CONTEXT_SEC, i - 1), meanOf(end + 1, end + SPIKE_CONTEXT_SEC)).maxOrNull() ?: break
+                fun elevated(j: Int) = p[j] > 2 * context && p[j] - context >= SPIKE_MIN_EXCESS_W
+                // The run must be the whole spike: the seconds just outside it are back to normal.
+                // (Otherwise the middle of a genuine short sprint would look like a "spike".)
+                val isolated = (i == 0 || !elevated(i - 1)) && (end == p.size - 1 || !elevated(end + 1))
+                if (isolated && (i..end).all { elevated(it) }) {
+                    for (j in i..end) out[j] = context.roundToInt()
+                    fixed = len
+                    break
+                }
+            }
+            if (fixed == 0 && p[i] > MAX_PLAUSIBLE_W) {
+                out[i] = (listOfNotNull(meanOf(i - SPIKE_CONTEXT_SEC, i - 1), meanOf(i + 1, i + SPIKE_CONTEXT_SEC)).maxOrNull() ?: 0.0).roundToInt()
+                fixed = 1
+            }
+            i += maxOf(fixed, 1)
+        }
         return out
     }
 

@@ -4,6 +4,7 @@ import dev.cyclelab.core.model.DurabilityPoint
 import dev.cyclelab.core.model.FatigueSegment
 import dev.cyclelab.core.model.HrPowerModel
 import dev.cyclelab.core.model.Ride
+import dev.cyclelab.core.model.RideStreams
 import dev.cyclelab.core.model.RideSummary
 import dev.cyclelab.core.util.Stats
 
@@ -14,14 +15,16 @@ object RideAnalyzer {
      * apps and the CLI re-analyse older summaries from their original FIT files.
      *  1 - initial release; 2 - dropouts, sustained max HR, multisport legs, local day, decoupling window.
      */
-    const val ANALYSIS_VERSION = 2
+    const val ANALYSIS_VERSION = 3 // 3: power spikes (meter glitches) removed before analysis
 
     private const val WARMUP_SEC = 600
     private const val BLOCK_SEC = 30
     private val DURABILITY_KJ = (0..5000 step 500).toList()
     private val DURABILITY_DURATIONS = intArrayOf(60, 300, 1200)
 
-    fun summarize(ride: Ride): RideSummary {
+    fun summarize(raw: Ride): RideSummary {
+        // Single-second power-meter glitches would otherwise set impossible bests (e.g. 2,000 W for 1 s).
+        val ride = withoutPowerSpikes(raw)
         val s = ride.streams
         val n = s.size
         val p = s.power?.takeIf { s.hasPower }
@@ -74,6 +77,20 @@ object RideAnalyzer {
     }
 
     /** Mean HR over the window that produced the best [duration]-second power. */
+    /** The ride with [PowerMath.despike] applied to its power stream (same object if nothing changed). */
+    fun withoutPowerSpikes(ride: Ride): Ride {
+        val st = ride.streams
+        val p = st.power ?: return ride
+        val clean = PowerMath.despike(p)
+        if (clean.contentEquals(p)) return ride
+        return Ride(
+            id = ride.id, startTime = ride.startTime, sport = ride.sport, subSport = ride.subSport, indoor = ride.indoor,
+            streams = RideStreams(st.elapsedSec, clean, st.heartRate, st.cadence, st.speed, st.altitude, st.temperature),
+            totalDistanceM = ride.totalDistanceM, totalAscentM = ride.totalAscentM, totalElapsedSec = ride.totalElapsedSec,
+            device = ride.device, utcOffsetSec = ride.utcOffsetSec,
+        )
+    }
+
     fun hrDuringBest(p: IntArray, hr: IntArray, duration: Int): Double? {
         if (p.size < duration) return null
         val ps = PowerMath.prefixSums(p)

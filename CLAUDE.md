@@ -120,8 +120,10 @@ Key files:
 Status: core 153 tests, app 195 tests, all passing in isolation. **Timing-sensitive under full-suite load**
 (re-run alone before treating as real): `DemoFlowTest.freshInstall_demo_trends_rides_detail_back`,
 `ImportFlowTest.sendMultiple_withMissingFile_importsTheOthers` / `sendMultiple_withVanishedContentUri_importsTheOthers`
-(the UI consumes snackbar messages on display and the tests' collector can miss them), and
-`ScalePerformanceTest.analyzeFiveYearsUnderTwoSecondsAndNotQuadratic` (time ratio ~3.0 alone, can exceed 5 under load).
+(the UI consumes snackbar messages on display and the tests' collector can miss them).
+`ScalePerformanceTest` now times the fastest of 5 runs after a full warm-up; `analyze` is ~90–130 ms for
+1,500 rides and linear (ratio ~2.4) since the "what worked" window loop and rolling median stopped
+re-scanning the whole history per window/day — keep it that way (binary-searched slices, sliding windows).
 
 Run `tools/setup-dev-env.sh` in a fresh Linux container first. Environment gotchas it handles:
 
@@ -160,7 +162,9 @@ Their reports are in `conversation/transcript.md`; raw logs in `conversation/raw
 
 ## 8. Open ideas / known limitations
 
-- Automatic outlier detection for power glitches (currently manual "Ignore power data").
+- Power glitches: `PowerMath.despike` (applied in `RideAnalyzer.summarize`, ANALYSIS_VERSION 3) removes
+  isolated 1–3 s spikes (>2× and ≥500 W above the surrounding 3 s on both sides) and anything >3,000 W.
+  Longer bad stretches still need the manual "Ignore power data".
 - FTP history editor UI (engine supports `ftpHistory`).
 - Power-meter swap/calibration guard.
 - Rides uploaded >30 days after the ride date are caught only if older than the backfill reach.
