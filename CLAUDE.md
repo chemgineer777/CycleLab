@@ -111,15 +111,15 @@ Key files:
 
 | Command | What |
 |---|---|
-| `./gradlew :core:test` | 153 engine tests (known-truth physiology, FIT edge cases, scale, sync vs fake server, exclusion) |
+| `./gradlew :core:test` | 162 engine tests (known-truth physiology, FIT edge cases, scale, sync vs fake server, exclusion) |
 | `./gradlew :app:testDebugUnitTest -ProboDir=<dir>` | 195 app tests (screens, flows, sync worker, storage, re-analysis) |
 | `tools/fake-icu/e2e.sh` | CLI sync end-to-end against a Python fake intervals.icu |
 | `./gradlew :app:assembleDebug` | `app/build/outputs/apk/debug/app-debug.apk` |
 | `./gradlew :cli:installDist` | `cli/build/install/cyclelab/bin/cyclelab` |
 
-Status: core 153 tests, app 195 tests, all passing in isolation. **Timing-sensitive under full-suite load**
+Status: core 162 tests, app 195 tests, all passing in isolation. **Timing-sensitive under full-suite load**
 (re-run alone before treating as real): `DemoFlowTest.freshInstall_demo_trends_rides_detail_back`,
-`ImportFlowTest.sendMultiple_withMissingFile_importsTheOthers` / `sendMultiple_withVanishedContentUri_importsTheOthers`
+`ImportFlowTest` (`sendMultiple_*`, `viewFitGz`), `RecreateFlowTest.processDeathRecreation_doesNotReimportLaunchIntent`
 (the UI consumes snackbar messages on display and the tests' collector can miss them).
 `ScalePerformanceTest` now times the fastest of 5 runs after a full warm-up; `analyze` is ~90–130 ms for
 1,500 rides and linear (ratio ~2.4) since the "what worked" window loop and rolling median stopped
