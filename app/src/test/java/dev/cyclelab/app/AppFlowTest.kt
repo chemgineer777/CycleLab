@@ -187,7 +187,6 @@ abstract class FlowTestBase {
     protected lateinit var scenario: ActivityScenario<MainActivity>
     /** Every snackbar message the view model emitted, in order. */
     protected val messages: MutableList<String> = Collections.synchronizedList(ArrayList())
-    private val watcher = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val outDir = File(System.getProperty("screenshots.dir") ?: "build/screenshots", "flows").apply { mkdirs() }
 
     @Before fun initWork() {
@@ -197,10 +196,11 @@ abstract class FlowTestBase {
         val cfg = Configuration.Builder().setMinimumLoggingLevel(Log.DEBUG).setExecutor(SynchronousExecutor()).build()
         WorkManagerTestInitHelper.initializeTestWorkManager(app, cfg)
         Robolectric.setupContentProvider(FakeDocsProvider::class.java, FakeDocsProvider.AUTHORITY)
+        watchMessages()
     }
 
     @After fun tearDown() {
-        watcher.cancel()
+        app.tasks.onPost = null
         if (::scenario.isInitialized) runCatching { scenario.close() }
     }
 
@@ -210,7 +210,6 @@ abstract class FlowTestBase {
         val i = intent ?: Intent(app, MainActivity::class.java).setAction(Intent.ACTION_MAIN)
         if (i.component == null) i.setClass(app, MainActivity::class.java)
         scenario = ActivityScenario.launch(i)
-        watchMessages()
         return scenario
     }
 
@@ -220,11 +219,11 @@ abstract class FlowTestBase {
         return v!!
     }
 
-    /** Records each message (watches whichever view model the current activity has). */
-    protected fun watchMessages() {
-        val v = vm()
-        watcher.launch { v.message.collect { if (it != null) messages += it } }
-    }
+    /**
+     * Records each message as it is posted. (Collecting the view model's flow raced with the UI, which
+     * consumes a message as soon as it shows it, so a fast import's result could be missed.)
+     */
+    private fun watchMessages() { app.tasks.onPost = { messages += it } }
 
     protected fun waitFor(what: String, timeoutMs: Long = 90_000, cond: () -> Boolean) {
         try { // The VM resumes on the main looper, which waitUntil alone doesn't always drain under Robolectric.

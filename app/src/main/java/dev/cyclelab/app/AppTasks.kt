@@ -31,7 +31,10 @@ class AppTasks {
     /** Results waiting to be shown, oldest first (a list so quick successive results aren't lost). */
     val messages: StateFlow<List<String>> = _messages.asStateFlow()
 
-    fun post(message: String) = _messages.update { it + message }
+    /** Test hook: sees every message as it is posted, before the UI can show and consume it. */
+    @Volatile var onPost: ((String) -> Unit)? = null
+
+    fun post(message: String) { onPost?.invoke(message); _messages.update { it + message } }
     fun consumed(message: String) = _messages.update { list -> list.toMutableList().also { it.remove(message) } }
 
     /** Runs [block] after any queued tasks; its non-null result is shown to the user. */
