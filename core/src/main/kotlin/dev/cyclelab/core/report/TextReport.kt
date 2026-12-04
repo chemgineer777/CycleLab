@@ -2,6 +2,8 @@ package dev.cyclelab.core.report
 
 import dev.cyclelab.core.coach.CoachReport
 import dev.cyclelab.core.coach.FindingKind
+import dev.cyclelab.core.coach.SessionStatus
+import dev.cyclelab.core.util.EpochDays
 import dev.cyclelab.core.fitness.FitnessReport
 import dev.cyclelab.core.fitness.TrendPoint
 import dev.cyclelab.core.util.Stats
@@ -124,6 +126,19 @@ object TextReport {
 
         r.coach?.let { append(renderCoach(it)) }
 
+        r.wellness?.takeIf { it.hasAny }?.let { w ->
+            h2("Wellness")
+            if (w.hasHrv) line("HRV (7-day mean)", "${w.hrv7d.lastOrNull()?.value?.f0() ?: "-"} ms")
+            if (w.hasRestingHr) line("Resting HR (7-day mean)", "${w.restingHr7d.lastOrNull()?.value?.f0() ?: "-"} bpm")
+            if (w.hasSleep) w.sleepHours7d.lastOrNull()?.let { line("Sleep (7-day mean)", "${it.value.f1()} h") }
+            if (w.hasWeight) line("Weight", "${w.weightKg.last().value.f1()} kg")
+        }
+        r.powerMeters?.let { pm ->
+            h2("Power meters")
+            pm.meters.forEach { m -> line(m.name.take(26), "${m.rides} rides" + (if (m.main) " (main)" else m.ratioVsOthers?.let { " · reads ${((it - 1) * 100).signed1()}% vs main" } ?: "")) }
+            pm.warnings.forEach { appendLine("  ⚠ $it") }
+        }
+
         h2("Recent rides")
         appendLine(row("Date", "Type", "Min", "TSS", "IF", "NP", "HR", "EF", "Decpl", "°C", width = 11))
         rides.takeLast(15).reversed().forEach {
@@ -136,6 +151,10 @@ object TextReport {
     /** The coach section on its own (also printed by the CLI's `coach` view). */
     fun renderCoach(c: CoachReport): String = buildString {
         h2("Coach — ${c.phase.label} phase · ${c.goal.label}")
+        c.readiness?.let { r ->
+            appendLine("  Readiness: ${r.score}/100 – ${r.level.label}. ${r.advice}")
+            r.factors.forEach { f -> appendLine("    ${f.name}: ${f.value}${if (f.name != "Training load" && f.points != 0) " (${f.points})" else ""} – ${f.detail}") }
+        }
         c.notes.forEach { appendLine("  • $it") }
 
         if (c.responses.isNotEmpty()) {
@@ -150,7 +169,7 @@ object TextReport {
         val w = c.week
         appendLine("\n  This week: ${w.hours.f1()} h, ~${w.tss.f0()} TSS. Mix: " +
             w.mix.entries.sortedByDescending { it.value }.joinToString { "${it.key.label} ${(it.value * 100).f0()}%" })
-        w.sessions.forEach { appendLine("    – ${it.title} (${it.minutes} min): ${it.detail}") }
+        w.sessions.forEach { appendLine("    – ${it.epochDay?.let { d -> EpochDays.short(d) + " · " } ?: ""}${it.title} (${it.minutes} min): ${it.detail}") }
         w.rationale.forEach { appendLine("    · $it") }
 
         c.load?.let { l ->
@@ -167,6 +186,14 @@ object TextReport {
         if (c.findings.isNotEmpty()) {
             appendLine("\n  Strengths and limiters:")
             c.findings.forEach { appendLine("    ${when (it.kind) { FindingKind.LIMITER -> "▼"; FindingKind.STRENGTH -> "▲"; FindingKind.NOTE -> "•" }} ${it.title}: ${it.detail}") }
+        }
+        c.compliance?.let { pc ->
+            appendLine("\n  Planned vs done:")
+            pc.current?.let { w0 -> appendLine("    This plan (${EpochDays.dayMonth(w0.startDay)}–${EpochDays.dayMonth(w0.endDay)}): " +
+                w0.checks.joinToString { "${it.session.title} ${it.status.label.lowercase()}" }) }
+            pc.history.take(6).forEach { wk -> appendLine("    ${EpochDays.dayMonth(wk.startDay)}: ${wk.checks.count { it.status == SessionStatus.DONE }}/${wk.checks.size} sessions, " +
+                "${wk.actualHours.f1()} of ${wk.plannedHours.f1()} h" + (wk.ctlChange?.let { ", CTL ${it.signed1()}" } ?: "")) }
+            pc.notes.forEach { appendLine("    · $it") }
         }
         appendLine()
         c.caveats.forEach { appendLine("  ⚠ $it") }

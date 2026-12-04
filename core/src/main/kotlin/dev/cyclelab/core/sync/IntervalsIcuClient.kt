@@ -36,18 +36,26 @@ class IntervalsIcuClient(
     apiKey: String,
     private val baseUrl: String = "https://intervals.icu",
     private val sleeper: (Long) -> Unit = { Thread.sleep(it) },
-) : ActivitySource {
+) : ActivitySource, dev.cyclelab.core.wellness.WellnessSource, CalendarTarget {
     private val auth = "Basic " + Base64.getEncoder().encodeToString("API_KEY:$apiKey".toByteArray())
     private val json = Json { ignoreUnknownKeys = true }
 
-    private fun get(path: String): ByteArray {
+    private fun get(path: String): ByteArray = request("GET", path, null)
+
+    private fun request(method: String, path: String, body: String?): ByteArray {
         var attempt = 0
         while (true) {
             val conn = URL(baseUrl.trimEnd('/') + path).openConnection() as HttpURLConnection
+            conn.requestMethod = method
             conn.setRequestProperty("Authorization", auth)
             conn.setRequestProperty("Accept", "*/*")
             conn.connectTimeout = 15_000
             conn.readTimeout = 60_000
+            if (body != null) {
+                conn.doOutput = true
+                conn.setRequestProperty("Content-Type", "application/json")
+                conn.outputStream.use { it.write(body.encodeToByteArray()) }
+            }
             try {
                 val code = conn.responseCode
                 if (code in 200..299) {
@@ -95,6 +103,25 @@ class IntervalsIcuClient(
             val type = o["type"]?.jsonPrimitive?.contentOrNull.orEmpty()
             RemoteActivity(id, type, o["start_date_local"]?.jsonPrimitive?.contentOrNull.orEmpty())
         }.filter { isCycling(it.type) }
+    }
+
+    /** Daily wellness (HRV, resting HR, sleep, weight) that intervals.icu imports from Garmin. */
+    override fun listWellness(oldestDay: Long, newestDay: Long): List<dev.cyclelab.core.wellness.WellnessDay> {
+        val body = get("/api/v1/athlete/$athleteId/wellness?oldest=${dev.cyclelab.core.util.EpochDays.toIso(oldestDay)}&newest=${dev.cyclelab.core.util.EpochDays.toIso(newestDay)}").decodeToString()
+        return try { IcuApi.parseWellness(body) } catch (e: IllegalArgumentException) { throw IOException(e.message) }
+    }
+
+    override fun listEvents(oldestDay: Long, newestDay: Long): List<CalendarEvent> {
+        val body = get("/api/v1/athlete/$athleteId/events?oldest=${dev.cyclelab.core.util.EpochDays.toIso(oldestDay)}&newest=${dev.cyclelab.core.util.EpochDays.toIso(newestDay)}&category=WORKOUT").decodeToString()
+        return try { IcuApi.parseEvents(body) } catch (e: IllegalArgumentException) { throw IOException(e.message) }
+    }
+
+    override fun deleteEvent(id: String) {
+        request("DELETE", "/api/v1/athlete/$athleteId/events/$id", null)
+    }
+
+    override fun createEvents(events: List<NewCalendarEvent>) {
+        if (events.isNotEmpty()) request("POST", "/api/v1/athlete/$athleteId/events/bulk", IcuApi.eventsJson(events))
     }
 
     /** Original uploaded file (FIT, usually gzip-compressed - the parser handles both). */

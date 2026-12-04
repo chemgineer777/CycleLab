@@ -6,6 +6,10 @@ import dev.cyclelab.core.fitness.FitnessReport
 import dev.cyclelab.core.fitness.TrendPoint
 import dev.cyclelab.core.insights.Evidence
 import dev.cyclelab.core.metrics.TrainingType
+import dev.cyclelab.core.util.EpochDays
+import dev.cyclelab.core.wellness.Readiness
+import dev.cyclelab.core.wellness.ReadinessAnalyzer
+import dev.cyclelab.core.wellness.WellnessDay
 import dev.cyclelab.core.util.Stats
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -38,7 +42,10 @@ object CoachAnalyzer {
     private val INTENSITY = listOf(TrainingType.TEMPO_SWEET_SPOT, TrainingType.THRESHOLD, TrainingType.VO2MAX)
     private val dateFmt = DateTimeFormatter.ofPattern("EEE d MMM", Locale.ENGLISH)
 
-    fun analyze(report: FitnessReport, rides: List<DatedRide>, settings: AthleteSettings, today: Long): CoachReport {
+    fun analyze(
+        report: FitnessReport, rides: List<DatedRide>, settings: AthleteSettings, today: Long,
+        wellness: List<WellnessDay> = emptyList(), plans: List<PlanSnapshot> = emptyList(),
+    ): CoachReport {
         val events = settings.events.sortedBy { it.epochDay }
         val upcoming = events.filter { it.epochDay >= today }
         val target = upcoming.firstOrNull { it.priority == EventPriority.A && it.epochDay - today <= A_HORIZON_DAYS }
@@ -58,14 +65,31 @@ object CoachAnalyzer {
         val ftp = report.current.ftp
         val tssPerHour = recentTssPerHour(rides, today)
         val usualHours = usualWeeklyHours(report, today)
+        val compliance = PlanTracker.evaluate(plans, rides, report.pmc, today)
         // Time you can train caps the load: what you said you have, else ~15% more than you've been riding.
-        val capHours = settings.weeklyHoursAvailable ?: (usualHours * 1.15)
+        // If recent plans have consistently asked for more than you managed, plan for what you actually do.
+        val achieved = PlanTracker.achievableHours(compliance)
+        val capHours = settings.weeklyHoursAvailable ?: (usualHours * 1.15).let { if (achieved != null) minOf(it, achieved) else it }
         val load = loadPlan(report, phase, target, events, today, tssPerHour, capHours * tssPerHour / 7)
         val findings = findings(report, rides, focus, target, phase, today)
-        val week = weekPlan(rides, settings, phase, focus, target, responses, load, ftp, today, tssPerHour, usualHours, capHours)
+        val planned = weekPlan(rides, settings, phase, focus, target, responses, load, ftp, today, tssPerHour, usualHours, capHours)
+        // Today counts as day one unless you've already ridden today.
+        val startDay = if (rides.any { it.day == today }) today + 1 else today
+        val week = planned.copy(
+            sessions = schedule(planned.sessions, startDay),
+            rationale = planned.rationale + listOfNotNull(
+                if (achieved != null && settings.weeklyHoursAvailable == null && achieved < usualHours * 1.15)
+                    "Recent plans asked for more than you rode (about ${h1(achieved / 1.1)} h a week done), so this one is sized to what you've been managing." else null,
+                if (achieved != null && settings.weeklyHoursAvailable != null && achieved < settings.weeklyHoursAvailable * 0.8)
+                    "You've been riding about ${h1(achieved / 1.1)} h of the ${h1(settings.weeklyHoursAvailable)} h you set as available – lowering that setting would make the plan more realistic." else null,
+            ),
+        )
+        val readiness = ReadinessAnalyzer.readiness(today, report.pmc, wellness)
         val outlooks = upcoming.filter { it.epochDay - today <= A_HORIZON_DAYS }.map { outlook(it, today, load) }
 
-        val notes = notes(phase, target, daysToTarget, justRaced, focus, responses, personalised, report, load, week, findings, outlooks)
+        val notes = listOfNotNull(readiness?.let { readinessNote(it, week, today) }) +
+            notes(phase, target, daysToTarget, justRaced, focus, responses, personalised, report, load, week, findings, outlooks) +
+            compliance.notes.take(1)
         val caveats = buildList {
             add("\"What works for you\" compares 4-week blocks of your own history: it's an association, not proof, and needs roughly 4+ months of rides with power and heart rate.")
             add("Plans and projections assume you ride roughly as planned; they're recalculated every time new rides arrive.")
@@ -75,7 +99,20 @@ object CoachAnalyzer {
             goal = focus, phase = phase, targetEvent = target, daysToTarget = daysToTarget,
             notes = notes, responses = responses, personalised = personalised, load = load, week = week,
             findings = findings, upcoming = outlooks, caveats = caveats,
+            readiness = readiness, compliance = compliance.takeIf { it.current != null || it.history.isNotEmpty() },
         )
+    }
+
+    /** What readiness means for today's planned session. */
+    private fun readinessNote(r: Readiness, week: WeekPlan, today: Long): String? {
+        val todays = week.sessions.filter { it.epochDay == today }
+        val hardToday = todays.any { it.type in INTENSITY || it.type == TrainingType.RACING }
+        return when {
+            r.score < 45 && hardToday -> "Readiness ${r.score}/100 (${r.level.label.lowercase()}): swap today's ${todays.first { it.type != TrainingType.ENDURANCE }.title.lowercase()} for an easy ride or rest, and move it to a fresher day."
+            r.score < 25 -> "Readiness ${r.score}/100: ${r.advice}"
+            r.score >= 85 && !hardToday -> "Readiness ${r.score}/100 – you're fresh. ${r.advice}"
+            else -> null
+        }
     }
 
     // ---- Phase --------------------------------------------------------------------------------
@@ -450,8 +487,9 @@ object CoachAnalyzer {
             // The build and peak phases need at least one quality session of their leading type.
             if (n == 0 && keyCount == 0 && phase in setOf(Phase.BUILD, Phase.PEAK, Phase.TAPER, Phase.GENERAL, Phase.BASE) && share >= 0.04) n = 1
             n = n.coerceAtMost(maxKey - keyCount)
-            repeat(n) { sessions += keySession(t, phase, focus, ftp, minutes) }
-            keyCount += n; keyMinutes += n * minutes
+            val ks = keySession(t, phase, focus, ftp, minutes)
+            repeat(n) { sessions += ks }
+            keyCount += n; keyMinutes += n * ks.minutes
         }
         val enduranceMin = (hours * 60 - keyMinutes).coerceAtLeast(0.0)
         if (enduranceMin >= 30) {
@@ -467,7 +505,7 @@ object CoachAnalyzer {
                 val longMin = minOf(longTarget * 60, enduranceMin * 0.7, 6 * 60.0).coerceAtLeast(90.0).coerceAtMost(enduranceMin)
                 val lm = (longMin / 15).toInt() * 15
                 sessions += PlannedSession(TrainingType.ENDURANCE, "Long ride", "${h1(lm / 60.0)} h steady in zone 2 (${w(ftp, 0.56)}–${w(ftp, 0.75)} W)" +
-                    if (eventHours >= 3) ". Practise event fuelling: 60–90 g carbohydrate per hour." else ".", lm)
+                    if (eventHours >= 3) ". Practise event fuelling: 60–90 g carbohydrate per hour." else ".", lm, workout = steady(lm, 56, 75))
                 rest -= lm
             }
             if (rest >= 30) {
@@ -475,7 +513,8 @@ object CoachAnalyzer {
                 val each = ((rest / n) / 15).toInt() * 15
                 val (title, detail) = if (phase == Phase.RECOVERY) "Recovery spin" to "Very easy, below ${w(ftp, 0.55)} W. Skip it if you feel flat."
                 else "Endurance ride" to "Steady zone 2, ${w(ftp, 0.56)}–${w(ftp, 0.75)} W – conversational pace."
-                repeat(n) { sessions += PlannedSession(TrainingType.ENDURANCE, title, detail, each.coerceAtLeast(30)) }
+                val m = each.coerceAtLeast(30)
+                repeat(n) { sessions += PlannedSession(TrainingType.ENDURANCE, title, detail, m, workout = if (phase == Phase.RECOVERY) steady(m, 40, 55) else steady(m, 56, 75)) }
             }
         }
         if (phase == Phase.TAPER) rationale += "Taper week: about 40% less riding, but the key efforts stay so you keep your sharpness."
@@ -491,23 +530,97 @@ object CoachAnalyzer {
         )
     }
 
-    private fun keySession(t: TrainingType, phase: Phase, focus: GoalFocus, ftp: Double, minutes: Int): PlannedSession = when (t) {
-        TrainingType.THRESHOLD -> when (phase) {
-            Phase.PEAK -> PlannedSession(t, "Threshold", "3×12 min at 100–105% FTP (${w(ftp, 1.0)}–${w(ftp, 1.05)} W), 4 min easy between.", minutes)
-            Phase.TAPER -> PlannedSession(t, "Threshold opener", "2×8 min at 100% FTP (${w(ftp, 1.0)} W), 5 min easy between. Stop while it still feels good.", minutes)
-            else -> PlannedSession(t, "Threshold", "2×20 min at 95–100% FTP (${w(ftp, 0.95)}–${w(ftp, 1.0)} W), 5 min easy between.", minutes)
+    private fun keySession(t: TrainingType, phase: Phase, focus: GoalFocus, ftp: Double, minutes: Int): PlannedSession {
+        fun rep(n: Int, vararg steps: WorkoutStep) = WorkoutBlock(if (n > 1) "Main set" else "Main", n, steps.toList())
+        fun on(min: Double, lo: Int, hi: Int = lo) = WorkoutStep((min * 60).roundToInt(), lo, hi)
+        val easy = 55
+        val (title, detail, main) = when (t) {
+            TrainingType.THRESHOLD -> when (phase) {
+                Phase.PEAK -> Triple("Threshold", "3×12 min at 100–105% FTP (${w(ftp, 1.0)}–${w(ftp, 1.05)} W), 4 min easy between.",
+                    listOf(rep(3, on(12.0, 100, 105), on(4.0, easy))))
+                Phase.TAPER -> Triple("Threshold opener", "2×8 min at 100% FTP (${w(ftp, 1.0)} W), 5 min easy between. Stop while it still feels good.",
+                    listOf(rep(2, on(8.0, 100), on(5.0, easy))))
+                else -> Triple("Threshold", "2×20 min at 95–100% FTP (${w(ftp, 0.95)}–${w(ftp, 1.0)} W), 5 min easy between.",
+                    listOf(rep(2, on(20.0, 95, 100), on(5.0, easy))))
+            }
+            TrainingType.VO2MAX -> when {
+                phase == Phase.TAPER -> Triple("VO2max opener", "4×2 min at 115% FTP (${w(ftp, 1.15)} W), 3 min easy between.",
+                    listOf(rep(4, on(2.0, 115), on(3.0, 50))))
+                focus == GoalFocus.CRITERIUM -> Triple("VO2max / anaerobic", "3 sets of 8×30 s at 130–150% FTP (${w(ftp, 1.3)}–${w(ftp, 1.5)} W) / 30 s easy, 5 min between sets.",
+                    (1..3).flatMap { i ->
+                        listOfNotNull(WorkoutBlock("Set $i", 8, listOf(on(0.5, 130, 150), on(0.5, 50))), if (i < 3) WorkoutBlock("Recover", 1, listOf(on(5.0, 50))) else null)
+                    })
+                phase == Phase.PEAK -> Triple("VO2max", "6×3 min at 115–120% FTP (${w(ftp, 1.15)}–${w(ftp, 1.2)} W), 3 min easy between.",
+                    listOf(rep(6, on(3.0, 115, 120), on(3.0, 50))))
+                else -> Triple("VO2max", "5×4 min at 110–120% FTP (${w(ftp, 1.1)}–${w(ftp, 1.2)} W), 4 min easy between.",
+                    listOf(rep(5, on(4.0, 110, 120), on(4.0, 50))))
+            }
+            TrainingType.TEMPO_SWEET_SPOT -> if (focus == GoalFocus.GRAN_FONDO || focus == GoalFocus.ULTRA)
+                Triple("Tempo", "60–90 min at 76–85% FTP (${w(ftp, 0.76)}–${w(ftp, 0.85)} W), ideally late in the ride.",
+                    listOf(rep(1, on((minutes - 30.0).coerceIn(60.0, 90.0), 76, 85))))
+            else Triple("Sweet spot", "3×15 min at 88–94% FTP (${w(ftp, 0.88)}–${w(ftp, 0.94)} W), 5 min easy between.",
+                listOf(rep(3, on(15.0, 88, 94), on(5.0, easy))))
+            TrainingType.RACING -> Triple("Race or hard group ride", "Race-like surges: practise positioning, following attacks and recovering at speed.", emptyList())
+            TrainingType.ENDURANCE -> Triple("Endurance ride", "Steady zone 2.", listOf(rep(1, on(minutes.toDouble(), 56, 75))))
         }
-        TrainingType.VO2MAX -> when {
-            phase == Phase.TAPER -> PlannedSession(t, "VO2max opener", "4×2 min at 115% FTP (${w(ftp, 1.15)} W), 3 min easy between.", minutes)
-            focus == GoalFocus.CRITERIUM -> PlannedSession(t, "VO2max / anaerobic", "3 sets of 8×30 s at 130–150% FTP (${w(ftp, 1.3)}–${w(ftp, 1.5)} W) / 30 s easy, 5 min between sets.", minutes)
-            phase == Phase.PEAK -> PlannedSession(t, "VO2max", "6×3 min at 115–120% FTP (${w(ftp, 1.15)}–${w(ftp, 1.2)} W), 3 min easy between.", minutes)
-            else -> PlannedSession(t, "VO2max", "5×4 min at 110–120% FTP (${w(ftp, 1.1)}–${w(ftp, 1.2)} W), 4 min easy between.", minutes)
+        if (main.isEmpty() || t == TrainingType.ENDURANCE) return PlannedSession(t, title, detail, minutes, workout = main)
+        val workout = withWarmupAndCooldown(minutes, main)
+        return PlannedSession(t, title, detail, maxOf(minutes, workoutSeconds(workout) / 60), workout = workout)
+    }
+
+    fun workoutSeconds(blocks: List<WorkoutBlock>): Int = blocks.sumOf { b -> b.repeats * b.steps.sumOf { it.seconds } }
+
+    /** 15 min ramped warm-up, the main set, zone 2 to fill the session's time, then a cool-down. */
+    private fun withWarmupAndCooldown(minutes: Int, main: List<WorkoutBlock>): List<WorkoutBlock> {
+        val warm = WorkoutBlock("Warm-up", 1, listOf(WorkoutStep(900, 50, 70, ramp = true)))
+        val rest = minutes * 60 - 900 - workoutSeconds(main)
+        val cool = if (rest >= 600) 600 else 300
+        val filler = rest - cool
+        return buildList {
+            add(warm); addAll(main)
+            if (filler >= 300) add(WorkoutBlock("Endurance", 1, listOf(WorkoutStep(filler / 60 * 60, 60, 70))))
+            add(WorkoutBlock("Cool-down", 1, listOf(WorkoutStep(cool, 50))))
         }
-        TrainingType.TEMPO_SWEET_SPOT -> if (focus == GoalFocus.GRAN_FONDO || focus == GoalFocus.ULTRA)
-            PlannedSession(t, "Tempo", "60–90 min at 76–85% FTP (${w(ftp, 0.76)}–${w(ftp, 0.85)} W), ideally late in the ride.", minutes)
-        else PlannedSession(t, "Sweet spot", "3×15 min at 88–94% FTP (${w(ftp, 0.88)}–${w(ftp, 0.94)} W), 5 min easy between.", minutes)
-        TrainingType.RACING -> PlannedSession(t, "Race or hard group ride", "Race-like surges: practise positioning, following attacks and recovering at speed.", minutes)
-        TrainingType.ENDURANCE -> PlannedSession(t, "Endurance ride", "Steady zone 2.", minutes)
+    }
+
+    private fun steady(minutes: Int, lo: Int, hi: Int) = listOf(WorkoutBlock("Steady", 1, listOf(WorkoutStep(minutes * 60, lo, hi))))
+
+    // ---- Scheduling ---------------------------------------------------------------------------------
+
+    /**
+     * Puts the week's sessions on days from [startDay]: the long ride (and race-like rides) at the
+     * weekend, key sessions as far from each other and from the long ride as possible (never on
+     * back-to-back days when avoidable), easy rides in the gaps, and rest days left where nothing fits.
+     */
+    fun schedule(sessions: List<PlannedSession>, startDay: Long): List<PlannedSession> {
+        val days = (startDay until startDay + 7).toList()
+        val used = HashMap<Long, Int>()
+        val hard = HashSet<Long>()
+        val out = ArrayList<PlannedSession>()
+        fun weekend(d: Long) = EpochDays.dayOfWeek(d) >= 6
+        fun free(d: Long) = (used[d] ?: 0) == 0
+        fun gap(d: Long) = hard.minOfOrNull { abs(it - d) } ?: 7L
+        fun place(s: PlannedSession, d: Long, isHard: Boolean) { used[d] = (used[d] ?: 0) + 1; if (isHard) hard += d; out += s.copy(epochDay = d) }
+
+        val long = sessions.filter { it.title == "Long ride" }
+        val racing = sessions.filter { it.type == TrainingType.RACING }
+        val key = sessions.filter { it.type in INTENSITY }
+        val easy = sessions - long.toSet() - racing.toSet() - key.toSet()
+        for (s in long + racing) {
+            val d = days.filter { free(it) }.sortedWith(compareBy({ !weekend(it) }, { if (EpochDays.dayOfWeek(it) == 6) 0 else 1 }, { -gap(it) }, { it })).firstOrNull() ?: days.minBy { used[it] ?: 0 }
+            place(s, d, true)
+        }
+        for (s in key) {
+            // Not the first day if avoidable (you may have ridden hard yesterday), then max spacing.
+            val d = days.filter { free(it) }.sortedWith(compareBy({ -minOf(gap(it), 3L) }, { it == startDay }, { it })).firstOrNull() ?: days.minBy { used[it] ?: 0 }
+            place(s, d, true)
+        }
+        for (s in easy) {
+            // Easy rides fill the gaps; prefer the day after a hard one (recovery) over the day before it.
+            val d = days.filter { free(it) }.sortedWith(compareBy({ if ((it - 1) in hard) 0 else if ((it + 1) in hard) 2 else 1 }, { it })).firstOrNull() ?: days.minBy { used[it] ?: 0 }
+            place(s, d, false)
+        }
+        return out.sortedBy { it.epochDay }
     }
 
     // ---- Notes ----------------------------------------------------------------------------------------
