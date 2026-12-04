@@ -93,7 +93,7 @@ private fun FtpEntryEditor(onCancel: () -> Unit, onSave: (FtpEntry) -> Unit) {
 /** Every power meter / smart trainer seen, with a warning when one reads off from your main one. */
 @Composable
 fun PowerMetersCard(pm: PowerMeterReport, ignored: Set<String>, onSetIgnored: (List<String>, Boolean) -> Unit) {
-    SectionCard("Power meters", subtitle = "Compared on steady rides by power per heartbeat, against your main meter at around the same time. 5% or more apart is flagged.") {
+    SectionCard("Power meters", subtitle = "Compared on steady rides by power per heartbeat, against your main meter at around the same time. 20% or more apart is flagged.") {
         pm.warnings.forEach { Text("⚠ $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(vertical = 3.dp)) }
         pm.meters.forEach { m ->
             val allIgnored = m.rideIds.isNotEmpty() && m.rideIds.all { it in ignored }

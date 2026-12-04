@@ -66,7 +66,7 @@ Key files:
   `PlanPublisher` sends a plan to the calendar, replacing only CycleLab's own events
   (`external_id` `cyclelab-…` or the "Planned by CycleLab" marker).
 - `core/.../fitness/PowerMeters.kt` — power-meter guard: each meter vs the main (most-used) one by
-  normalised EF on steady rides within ±60 days; ≥5% apart is flagged. Meter identity comes from FIT
+  normalised EF on steady rides within ±60 days; ≥20% apart is flagged (owner's choice). Meter identity comes from FIT
   `device_info` (BIKE_POWER, else FITNESS_EQUIPMENT) → `RideSummary.powerMeterId` (ANALYSIS_VERSION 4).
 - `core/.../report/ResponseReport.kt`, `ResponseReportHtml.kt` — the "training response report": what went
   with the rider's gains, with block counts, ≈independent blocks, Bonferroni-adjusted p, 95% CIs and caveats
@@ -137,7 +137,7 @@ Key files:
 
 | Command | What |
 |---|---|
-| `./gradlew :core:test` | 191 engine tests (known-truth physiology, FIT edge cases, scale, sync vs fake server, exclusion) |
+| `./gradlew :core:test` | 191 engine tests (known-truth physiology, FIT edge cases, scale, sync vs fake server, exclusion, readiness, plans, power meters) |
 | `./gradlew :app:testDebugUnitTest -ProboDir=<dir>` | 197 app tests (screens, flows, sync worker, storage, re-analysis) |
 | `tools/fake-icu/e2e.sh` | CLI sync end-to-end against a Python fake intervals.icu |
 | `./gradlew :app:assembleDebug` | `app/build/outputs/apk/debug/app-debug.apk` |

@@ -100,12 +100,20 @@ class PowerMeterTest {
 
     @Test
     fun aMeterReadingHighForTheSameHeartRateIsFlagged() {
-        val rep = assertNotNull(FitnessAnalyzer.analyze(season(1.08), AthleteSettings(zoneId = "UTC", ftpOverride = 250.0), today = start.plusDays(140)).powerMeters)
+        val rep = assertNotNull(FitnessAnalyzer.analyze(season(1.25), AthleteSettings(zoneId = "UTC", ftpOverride = 250.0), today = start.plusDays(140)).powerMeters)
         val b = rep.meters.single { it.id == "B" }
         assertTrue(b.flagged, b.toString())
-        assertTrue(abs(b.ratioVsOthers!! - 1.08) < 0.03, "ratio ${b.ratioVsOthers}")
+        assertTrue(abs(b.ratioVsOthers!! - 1.25) < 0.04, "ratio ${b.ratioVsOthers}")
         assertTrue(rep.warnings.single().contains("higher"))
         assertEquals(b.rides, b.rideIds.size)
+    }
+
+    @Test
+    fun aSmallDifferenceIsReportedButNotFlagged() {
+        val rep = FitnessAnalyzer.analyze(season(1.08), AthleteSettings(zoneId = "UTC", ftpOverride = 250.0), today = start.plusDays(140)).powerMeters!!
+        val b = rep.meters.single { it.id == "B" }
+        assertTrue(!b.flagged && abs(b.ratioVsOthers!! - 1.08) < 0.03, b.toString())
+        assertTrue(rep.warnings.isEmpty())
     }
 
     @Test
