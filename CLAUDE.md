@@ -23,7 +23,8 @@ analysis. The owner's original goals:
 | | |
 |---|---|
 | GitHub | `AH-Ternary/CycleLab`, branch `main` (pushed 2026-12-02, commit `7a3b97d`) |
-| GitHub (continued) | `chemgineer777/CycleLab` — history restored from the export bundle; coach work on `claude/coach-training-efficiency-9hyx3r` |
+| GitHub (continued) | `chemgineer777/CycleLab` — history restored from the export bundle; coach work on `claude/coach-training-efficiency-9hyx3r` (v0.3.2; PRs #1, #2, #3, #5 merged into it) |
+| APK releases | the Claude project's shared `releases/` folder, named `cyclelab-v<versionName>-debug.apk` |
 | This export | `code/cyclelab.bundle` (full git history), `code/source/` (working tree), `apk/cyclelab-debug.apk` |
 | Restore from bundle | `git clone code/cyclelab.bundle CycleLab` |
 
@@ -82,8 +83,14 @@ Key files:
   self-contained HTML page (no scripts, no network). App: Insights card → `ReportScreen` (WebView) and
   Share (FileProvider `${applicationId}.reports`, `cache/reports/`). CLI: `--report <file.html>`.
   Shows only what's useful (owner's choice): markers or recovery rows with nothing clear collapse to one
-  line, numbers in `<details>`. `RecoveryCost.kt`: next-morning to day-7 HRV / resting HR after each
+  line, numbers in a native `<details>` fold ("Show the numbers anyway"), which works in the WebView with
+  no scripts. `RecoveryCost.kt`: next-morning to day-7 HRV / resting HR after each
   training type (distributed-lag regression vs a 28-day median, CIs widened for autocorrelation) → dip and rebound.
+  Lag bins: next morning, 2nd, 3rd, days 4–7 (`RecoveryCostAnalyzer.LAGS`); because every session in the
+  previous 7 days is in the same regression, back-to-back sessions are separated rather than double-counted.
+  The fitness sections (markers eFTP, Aerobic efficiency, 5-min power from `InsightsAnalyzer`) use 4-week
+  blocks (`HORIZON_DAYS = 28`), a new one starting every week (`STEP_DAYS = 7`, so they overlap), each
+  marker measured 1 week after the block ends (`ADAPTATION_LAG_DAYS = 7`).
 - `core/.../util/Portable.kt` — `EpochDays` (ISO dates, weekdays) and `Num` (number formatting): use
   these instead of `java.time` / `String.format` in new engine code.
 - `core/.../sync/SyncEngine.kt`, `IntervalsIcuClient.kt` — two-phase sync (recent, then resumable history
@@ -188,6 +195,11 @@ Without it, builds fall back to the container's own debug key and **will not ins
 app** (an uninstall would delete their on-phone rides). v0.1.0 was signed with an old container debug
 key (`0128a4c5…3a7ff0`) that no longer exists, so moving to v0.2.0 needed one uninstall + re-sync.
 
+**Releasing an APK:** bump `versionCode` and `versionName` in `app/build.gradle.kts` for every APK you hand
+over (now `versionCode = 8`, `versionName = "0.3.2"`), build it signed with the owner's key (above), and
+copy it to the project's `releases/` folder as `cyclelab-v<versionName>-debug.apk`. Cloud builds need
+network access to `dl.google.com`; check with `curl -sI https://dl.google.com` before starting.
+
 ## 6. How it was tested
 
 Two rounds of three parallel test subagents (in isolated git worktrees) fabricated data with known
@@ -216,3 +228,9 @@ Their reports are in `conversation/transcript.md`; raw logs in `conversation/raw
 - `summaries.json` single file is fine to a few thousand rides; consider Room beyond that.
 - Sync notifications. Wellness from a Garmin export (not just intervals.icu). HRV/RHR as "what worked"
   inputs (only sleep is one now — HRV and RHR are partly outcomes of training).
+
+## 9. Compaction
+
+- When compacting, preserve exactly: parameter values, units, file paths, failing test output, error messages, and rejected approaches with reasons.
+- Before any compaction, update NOTES.md with a handoff note.
+- Never paraphrase numbers or code in summaries.
