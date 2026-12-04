@@ -66,7 +66,7 @@ Key files:
   `PlanPublisher` sends a plan to the calendar, replacing only CycleLab's own events
   (`external_id` `cyclelab-…` or the "Planned by CycleLab" marker).
 - `core/.../fitness/PowerMeters.kt` — power-meter guard: each meter vs the main (most-used) one by
-  normalised EF on steady rides within ±60 days; ≥5% apart is flagged. Meter identity comes from FIT
+  normalised EF on steady rides within ±60 days; ≥20% apart is flagged (owner's choice). Meter identity comes from FIT
   `device_info` (BIKE_POWER, else FITNESS_EQUIPMENT) → `RideSummary.powerMeterId` (ANALYSIS_VERSION 4).
 - `core/.../util/Portable.kt` — `EpochDays` (ISO dates, weekdays) and `Num` (number formatting): use
   these instead of `java.time` / `String.format` in new engine code.

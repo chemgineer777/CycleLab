@@ -38,7 +38,7 @@ data class PowerMeterReport(val meters: List<PowerMeterInfo>, val warnings: List
  * days - close enough in time that fitness hasn't changed much.
  */
 object PowerMeterGuard {
-    const val FLAG_RATIO = 0.05
+    const val FLAG_RATIO = 0.20
     private const val WINDOW_DAYS = 60
     private const val MIN_RIDES = 4
 
