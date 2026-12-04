@@ -68,6 +68,14 @@ Key files:
 - `core/.../fitness/PowerMeters.kt` — power-meter guard: each meter vs the main (most-used) one by
   normalised EF on steady rides within ±60 days; ≥5% apart is flagged. Meter identity comes from FIT
   `device_info` (BIKE_POWER, else FITNESS_EQUIPMENT) → `RideSummary.powerMeterId` (ANALYSIS_VERSION 4).
+- `core/.../response/ResponseModel.kt` — training-response model (prototype, `FitnessReport.trainingResponse`,
+  text in `ResponseText`; not yet shown in the app). Per ride, up to four outcomes (steady-ride EF, HR at
+  reference power, decoupling, power fade) are each regressed (Bayesian ridge, `ResponsePrior` for future
+  cross-rider pooling) on hours/week of each `TrainingType` over the previous 42 days (τ 21 d), fatigue
+  going in, older volume, the outcome's own earlier level (days 43–70) and ride conditions; per-type
+  effects are standardised and averaged. Uncertainty = max(8-week block bootstrap, placebo spread from
+  shifting the training calendar); evidence also needs a family-wise placebo p and forward-chained
+  validation vs the same model without training. `FitnessAnalyzer.responseRides` builds its input.
 - `core/.../util/Portable.kt` — `EpochDays` (ISO dates, weekdays) and `Num` (number formatting): use
   these instead of `java.time` / `String.format` in new engine code.
 - `core/.../sync/SyncEngine.kt`, `IntervalsIcuClient.kt` — two-phase sync (recent, then resumable history
@@ -120,9 +128,13 @@ Key files:
 12. **Wellness is optional everywhere.** Nothing may require HRV/RHR/sleep; screens show a measure only
    when `WellnessReport.has*` is true; readiness without wellness = training-load score; a wellness
    download failure never fails ride sync (`SyncState.wellnessError`).
-13. **Calendar writes only touch CycleLab's own events** (see `CalendarEvent.isOurs`). Never delete or
+13. **The training-response model must stay calibrated against drift:** form wanders for reasons
+   training can't explain, so its "could be chance" yardstick is the placebo (shifted calendar), not
+   the regression's own errors. Random seasons with drifting form must rarely grade an effect
+   (test: ≤2 of 12); 1 year of history usually grades nothing, ~3 years finds a strong responder.
+14. **Calendar writes only touch CycleLab's own events** (see `CalendarEvent.isOurs`). Never delete or
    edit anything else on the user's intervals.icu calendar.
-14. **Garmin's official API** is business-only → intervals.icu (basic auth `API_KEY:<key>`, athlete `0` = me,
+15. **Garmin's official API** is business-only → intervals.icu (basic auth `API_KEY:<key>`, athlete `0` = me,
    `/api/v1/athlete/{id}/activities?oldest&newest`, `/api/v1/activity/{id}/file` gzip,
    `/api/v1/athlete/{id}/wellness?oldest&newest`, `/events` GET / `DELETE /events/{id}` / `POST /events/bulk`).
    Strava-sourced activities can't be downloaded. Workouts reach the Garmin only if the user enables
@@ -132,13 +144,13 @@ Key files:
 
 | Command | What |
 |---|---|
-| `./gradlew :core:test` | 186 engine tests (known-truth physiology, FIT edge cases, scale, sync vs fake server, exclusion, readiness, plans, power meters) |
+| `./gradlew :core:test` | 193 engine tests (known-truth physiology, FIT edge cases, scale, sync vs fake server, exclusion, readiness, plans, power meters, training response) |
 | `./gradlew :app:testDebugUnitTest -ProboDir=<dir>` | 195 app tests (screens, flows, sync worker, storage, re-analysis) |
 | `tools/fake-icu/e2e.sh` | CLI sync end-to-end against a Python fake intervals.icu |
 | `./gradlew :app:assembleDebug` | `app/build/outputs/apk/debug/app-debug.apk` |
 | `./gradlew :cli:installDist` | `cli/build/install/cyclelab/bin/cyclelab` |
 
-Status: core 186 tests, app 195 tests, all passing in isolation. **Timing-sensitive under full-suite load**
+Status: core 193 tests, app 195 tests, all passing in isolation. **Timing-sensitive under full-suite load**
 (re-run alone before treating as real): `DemoFlowTest.freshInstall_demo_trends_rides_detail_back`,
 `ImportFlowTest` (`sendMultiple_*`, `viewFitGz`), `RecreateFlowTest.processDeathRecreation_doesNotReimportLaunchIntent`
 (the UI consumes snackbar messages on display and the tests' collector can miss them).

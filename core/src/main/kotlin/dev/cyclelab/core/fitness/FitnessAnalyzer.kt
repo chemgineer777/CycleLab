@@ -5,6 +5,9 @@ import dev.cyclelab.core.coach.PlanSnapshot
 import dev.cyclelab.core.wellness.ReadinessAnalyzer
 import dev.cyclelab.core.wellness.WellnessDay
 import dev.cyclelab.core.insights.InsightsAnalyzer
+import dev.cyclelab.core.metrics.TrainingType
+import dev.cyclelab.core.response.ResponseModel
+import dev.cyclelab.core.response.ResponseRide
 import dev.cyclelab.core.metrics.AthleteThresholds
 import dev.cyclelab.core.metrics.RideMetrics
 import dev.cyclelab.core.metrics.ThresholdMetrics
@@ -231,6 +234,7 @@ object FitnessAnalyzer {
             wellness = ReadinessAnalyzer.report(wellness, endDay - 365, endDay),
             readinessTrend = ReadinessAnalyzer.trend(endDay - 89, endDay, pmc, wellness),
             powerMeters = PowerMeterGuard.analyze(dated, efByRide),
+            trainingResponse = ResponseModel.analyze(responseRides(dated, refPower)),
         )
         return report.copy(coach = CoachAnalyzer.analyze(report, dated, settings, endDay, wellness, plans))
     }
@@ -447,6 +451,32 @@ object FitnessAnalyzer {
         val near = ps.count { kotlin.math.abs(it - aerobic) <= 60 }
         if (near >= maxOf(3, ps.size / 4)) return aerobic to "≈65% of your FTP"
         return (Stats.median(ps) / 10.0).roundToInt() * 10.0 to "your typical steady-ride power"
+    }
+
+    /**
+     * Rides as the training-response model sees them: training input, conditions, and each
+     * performance measure only where this ride can measure it fairly.
+     */
+    fun responseRides(rides: List<DatedRide>, refPower: Double?): List<ResponseRide> = rides.map { r ->
+        val s = r.summary
+        val m = r.metrics
+        val steady = isSteadyAerobic(r)
+        val long = s.movingSec >= 3600
+        val model = s.hrModel
+        ResponseRide(
+            day = r.day,
+            type = TrainingType.of(m.sessionType),
+            hours = s.movingSec / 3600.0,
+            tss = m.tss,
+            indoor = s.indoor,
+            intensityFactor = m.intensityFactor,
+            tempC = s.avgTempC,
+            climbMPerKm = s.ascentM?.let { a -> s.distanceKm?.takeIf { it >= 5 }?.let { a / it } },
+            efficiency = if (steady) s.efficiencyFactor else null,
+            hrAtRefPower = refPower?.let { hrAtReference(r, it) },
+            decouplingPct = if (steady && long) s.decouplingPct else null,
+            powerFadeWPerH = if (steady && s.movingSec >= 5400 && (model?.r2 ?: 0.0) >= 0.5) model?.powerFadeWattsPerHour else null,
+        )
     }
 
     /** The ride as if no power meter had been fitted: it still counts, from heart rate. */

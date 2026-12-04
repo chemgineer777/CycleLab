@@ -1,0 +1,552 @@
+package dev.cyclelab.core.response
+
+import dev.cyclelab.core.insights.Evidence
+import dev.cyclelab.core.metrics.TrainingType
+import kotlinx.serialization.Serializable
+import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.sqrt
+import kotlin.random.Random
+
+/**
+ * One ride as the training-response model sees it: what was ridden (the training input), the
+ * conditions it was ridden in (confounders), and how well the body performed on it (outcomes).
+ * Plain values only, so the model is portable and testable without FIT files.
+ */
+@Serializable
+data class ResponseRide(
+    val day: Long,
+    /** Kind of training this ride was; null when it can't be classified (no power). */
+    val type: TrainingType?,
+    val hours: Double,
+    val tss: Double,
+    // ---- Conditions (confounders) ----
+    val indoor: Boolean = false,
+    val intensityFactor: Double? = null,
+    val tempC: Double? = null,
+    /** Climbing, metres per km. */
+    val climbMPerKm: Double? = null,
+    // ---- Performance outcomes (null when this ride can't measure it) ----
+    /** Efficiency factor on a steady aerobic ride (NP / HR). Higher is better. */
+    val efficiency: Double? = null,
+    /** Heart rate at the fixed reference power. Lower is better. */
+    val hrAtRefPower: Double? = null,
+    /** Pw:HR decoupling (%) on a long steady ride. Lower is better. */
+    val decouplingPct: Double? = null,
+    /** Watts lost per hour at constant HR (durability, "power for longer"). Lower is better. */
+    val powerFadeWPerH: Double? = null,
+)
+
+/** The four ways a ride shows fitness. Each is standardised so they can be averaged into one score. */
+@Serializable
+enum class Outcome(val label: String, val unit: String, val higherIsBetter: Boolean) {
+    EFFICIENCY("Efficiency (power per heartbeat)", "W/bpm", true),
+    HR_AT_POWER("Heart rate at reference power", "bpm", false),
+    DECOUPLING("Aerobic drift (decoupling)", "%", false),
+    POWER_FADE("Power fade on long rides", "W/h", false),
+}
+
+/** Effect of one extra hour per week of a kind of training, sustained for ~6 weeks. */
+@Serializable
+data class TypeResponse(
+    val type: TrainingType,
+    /** Your average hours per week of this training. */
+    val meanHoursPerWeek: Double,
+    /** Change in the composite performance score (in SDs of ride-to-ride variation) per extra h/week. */
+    val scorePerHourWeek: Double,
+    /**
+     * Standard error of [scorePerHourWeek]: the larger of a block bootstrap (8-week blocks) and the
+     * spread of effects when the training calendar is shifted against the rides (placebo).
+     */
+    val scoreStdErr: Double,
+    /** 80% interval of [scorePerHourWeek]. */
+    val scoreLow80: Double,
+    val scoreHigh80: Double,
+    /** The same effect on each measure, in its own units (e.g. -1.2 bpm). */
+    val perOutcome: Map<Outcome, Double>,
+    /** Efficiency change (%) per extra h/week: the headline unit people understand. */
+    val efficiencyPctPerHourWeek: Double?,
+    /** How much this training moved your score over the last 12 weeks (its share of the change). */
+    val contribution12w: Double,
+    val evidence: Evidence,
+)
+
+@Serializable
+data class ResponseValidation(
+    /** Forward-chained folds: train on everything before, predict the next 4 weeks. */
+    val folds: Int,
+    val testRides: Int,
+    /** Mean squared error of the model on unseen weeks vs "same as your last 4 weeks". */
+    val modelMse: Double,
+    val baselineMse: Double,
+) {
+    /** 1 - modelMse / baselineMse: > 0 means the model predicts unseen weeks better than the baseline. */
+    val skill: Double get() = if (baselineMse > 0) 1 - modelMse / baselineMse else 0.0
+}
+
+@Serializable
+data class ResponseReport(
+    val rides: Int,
+    val outcomeRides: Map<Outcome, Int>,
+    /** Composite performance score per ride, adjusted for conditions (for charts). */
+    val scoreByDay: List<Pair<Long, Double>>,
+    val responses: List<TypeResponse>,
+    /** Score change per 100 TSS/week of recent load (fatigue going in; usually negative). */
+    val fatiguePer100Tss: Double?,
+    val validation: ResponseValidation?,
+    /** Change in the modelled score over the last 12 weeks, and how much the model attributes to training. */
+    val scoreChange12w: Double?,
+    val notes: List<String>,
+) {
+    /** Effects are only worth showing when the model beat the baseline on weeks it hadn't seen. */
+    val trustworthy: Boolean get() = (validation?.skill ?: 0.0) > 0.0 && (validation?.folds ?: 0) >= 3
+}
+
+/**
+ * Prior knowledge for the per-type effects (in score per h/week), so a population model can later
+ * be pooled in: a rider with little data then starts from what works for riders in general.
+ * The default is "no effect, ±0.3", i.e. plain ridge regression.
+ */
+@Serializable
+data class ResponsePrior(val mean: Map<TrainingType, Double> = emptyMap(), val sd: Double = 0.3)
+
+/**
+ * Per-rider training-response model: which mix of training over the previous six weeks comes
+ * before better rides.
+ *
+ * Each ride gives up to four measures of how well you're going (efficiency, HR at a fixed power,
+ * aerobic drift, power fade). For each measure a Bayesian linear regression (Gaussian prior = ridge)
+ * explains it with
+ *  - the training you did, per kind, as hours/week weighted toward the last 6 weeks (impulse
+ *    response: a session's benefit builds and fades, τ = 21 days, window 42 days, the day itself excluded);
+ *  - fatigue going in (exponentially weighted TSS over the past week);
+ *  - older volume (weeks 7-17), so long-ago training isn't credited to the recent mix;
+ *  - the ride's conditions: indoor, intensity, temperature, duration and climbing.
+ * The per-type effects of all measures are standardised and averaged into one composite effect.
+ *
+ * Trust comes from two checks, not from the fit: uncertainty by a block bootstrap (4-week blocks,
+ * because neighbouring weeks are strongly linked) and forward-chained validation (train on the
+ * past, predict the next 4 weeks; must beat "same as your last 4 weeks"). Only then are effects
+ * graded, and observational caveats still apply.
+ */
+object ResponseModel {
+    const val WINDOW_DAYS = 42
+    const val TAU_DAYS = 21.0
+    private const val OLD_FROM = 43
+    private const val OLD_TO = 120
+    /** The "earlier level" of each measure is its average over these days before the ride. */
+    private const val LEVEL_FROM = 43
+    private const val LEVEL_TO = 70
+    private const val MIN_FOLDS = 3
+    /** Placebo shifts stay at least this far from the real calendar. */
+    private const val PLACEBO_MIN_SHIFT = 56
+    private const val PLACEBO_MAX = 60
+    /** Below this unseen-week skill the model is doing worse than ignoring training, and shows nothing. */
+    private const val MIN_SKILL = -0.03
+    private const val BLOCK_DAYS = 28
+    /** Bootstrap blocks: longer than a training block, since form drifts over weeks to months. */
+    private const val BOOT_BLOCK_DAYS = 56
+    private const val BOOTSTRAPS = 200
+    private const val MIN_RIDES = 60
+    private const val MIN_SPAN_DAYS = 150
+    private const val MIN_OUTCOME_RIDES = 25
+
+    /** Weight of a ride k days ago, scaled so that 1 h every week reads as 1.0 "h/week". */
+    private val kernel: DoubleArray = run {
+        val raw = DoubleArray(WINDOW_DAYS + 1) { k -> if (k == 0) 0.0 else exp(-k / TAU_DAYS) }
+        val perWeek = raw.sum() / 7.0
+        DoubleArray(raw.size) { raw[it] / perWeek }
+    }
+
+    fun analyze(rides: List<ResponseRide>, prior: ResponsePrior = ResponsePrior()): ResponseReport? {
+        val sorted = rides.sortedBy { it.day }
+        if (sorted.size < MIN_RIDES || sorted.last().day - sorted.first().day < MIN_SPAN_DAYS) return null
+        val firstDay = sorted.first().day
+        val lastDay = sorted.last().day
+        val types = TrainingType.entries.filter { t ->
+            sorted.filter { it.type == t }.sumOf { it.hours } >= 5.0
+        }
+        if (types.isEmpty()) return null
+
+        val design = Design.build(sorted, types, firstDay, lastDay)
+        // Only rides with a full training window and a "before" level behind them are used.
+        val usable = sorted.indices.filter { sorted[it].day >= firstDay + LEVEL_TO }
+        val rowsAll = Outcome.entries.associateWith { o -> design.rows(sorted, o) }
+        val outcomes = Outcome.entries.filter { o -> usable.count { rowsAll.getValue(o)[it] != null } >= MIN_OUTCOME_RIDES }
+        if (outcomes.isEmpty()) return null
+        val rows = outcomes.associateWith { rowsAll.getValue(it) }
+        val nT = types.size
+
+        val fit = fitAll(sorted, rows, usable, types, prior) ?: return null
+
+        // ---- Block bootstrap: resample 4-week blocks, because neighbouring weeks are linked ---------
+        val blocks = usable.groupBy { (sorted[it].day - firstDay) / BOOT_BLOCK_DAYS }.values.toList()
+        val rnd = Random(20261204)
+        val draws = ArrayList<DoubleArray>()
+        repeat(BOOTSTRAPS) {
+            val idx = ArrayList<Int>(usable.size)
+            repeat(blocks.size) { idx += blocks[rnd.nextInt(blocks.size)] }
+            fitAll(sorted, rows, idx, types, prior, scales = fit.scales)?.let { draws += it.composite }
+        }
+
+        // ---- Placebo test: slide your training history against your rides ---------------------------
+        // Form drifts for reasons training can't explain (illness, stress, a new bike), and two
+        // slowly-wandering series correlate by chance far more often than independent data would.
+        // Shifting the training calendar by whole weeks keeps both patterns but breaks any real link,
+        // so the spread of effects under shifts is the honest yardstick for "could be chance".
+        val span = (lastDay - firstDay).toInt()
+        val allShifts = (PLACEBO_MIN_SHIFT..(span - PLACEBO_MIN_SHIFT) step 7).toList()
+        // At most PLACEBO_MAX shifts, evenly spread (long histories have hundreds).
+        val shifts = if (allShifts.size <= PLACEBO_MAX) allShifts
+            else List(PLACEBO_MAX) { allShifts[it * allShifts.size / PLACEBO_MAX] }
+        val placebo = shifts.mapNotNull { k ->
+            val d = design.shifted(k)
+            val pr = outcomes.associateWith { o -> d.rows(sorted, o) }
+            fitAll(sorted, pr, usable, types, prior, scales = fit.scales)?.composite
+        }
+        val nullSd = DoubleArray(nT) { i -> if (placebo.size >= 10) sqrt(placebo.sumOf { it[i] * it[i] } / placebo.size) else Double.NaN }
+
+        val validation = validate(sorted, rows, usable, types, prior)
+        // Unseen-week validation is a weak test with one rider's data (a few extra coefficients cost
+        // about as much as a real effect gains over 4 weeks), so it caps the evidence rather than
+        // vetoing it: a clear finding needs the model to beat "training mix ignored" on unseen weeks,
+        // and a model that does clearly worse there shows nothing at all.
+        val validated = validation != null && validation.folds >= MIN_FOLDS
+        val skillOk = validated && validation!!.skill > 0
+        val skillBad = !validated || validation!!.skill < MIN_SKILL
+
+        // Family-wise placebo p-value: how often does a shifted calendar produce an effect, for any
+        // kind of training, as far out as this one? (Several kinds are tested at once.)
+        fun familyP(i: Int): Double {
+            if (placebo.size < 10 || nullSd.any { it.isNaN() || it <= 0 }) return 1.0
+            val z = abs(fit.composite[i]) / nullSd[i]
+            val hits = placebo.count { pl -> (0 until nT).maxOf { abs(pl[it]) / nullSd[it] } >= z }
+            return (hits + 1.0) / (placebo.size + 1.0)
+        }
+
+        // Attribution: how each kind of training moved the score over the last 12 weeks.
+        val then = (lastDay - 84).coerceAtLeast(firstDay + WINDOW_DAYS)
+        val fNow = design.trainingAt(lastDay + 1)
+        val fThen = design.trainingAt(then)
+
+        val totalWeeks = (lastDay - firstDay + 1) / 7.0
+        val meanEf = usable.mapNotNull { sorted[it].efficiency }.takeIf { it.isNotEmpty() }?.average()
+        val responses = types.mapIndexed { i, t ->
+            val est = fit.composite[i]
+            val samples = draws.map { it[i] }.sorted()
+            // Uncertainty: the larger of the bootstrap and placebo spreads.
+            val se = maxOf(sd(samples), nullSd[i].takeIf { !it.isNaN() } ?: 0.0)
+            val pFamily = familyP(i)
+            val perOutcome = outcomes.associateWith { o -> fit.coef.getValue(o)[i] }
+            val tStat = if (se > 0) abs(est) / se else 0.0
+            // The bootstrap distribution must agree on the sign too, not just the mean.
+            val sameSign = samples.count { (it > 0) == (est > 0) }.toDouble() / samples.size.coerceAtLeast(1)
+            TypeResponse(
+                type = t,
+                meanHoursPerWeek = sorted.filter { it.type == t }.sumOf { it.hours } / totalWeeks,
+                scorePerHourWeek = est,
+                scoreStdErr = se,
+                scoreLow80 = est - 1.2816 * se,
+                scoreHigh80 = est + 1.2816 * se,
+                perOutcome = perOutcome,
+                efficiencyPctPerHourWeek = perOutcome[Outcome.EFFICIENCY]?.let { e -> meanEf?.let { e / it * 100 } },
+                contribution12w = est * (fNow[i] - fThen[i]),
+                evidence = when {
+                    skillBad -> Evidence.UNCLEAR
+                    skillOk && tStat >= 2.5 && sameSign >= 0.95 && pFamily <= 0.05 -> Evidence.CLEAR
+                    tStat >= 1.5 && sameSign >= 0.85 && pFamily <= (if (skillOk) 0.10 else 0.05) -> Evidence.POSSIBLE
+                    else -> Evidence.UNCLEAR
+                },
+            )
+        }.sortedByDescending { it.scorePerHourWeek }
+
+        val scoreByDay = usable.mapNotNull { i -> fit.adjustedScore(sorted[i], rows, i)?.let { sorted[i].day to it } }
+        val recent = scoreByDay.filter { it.first > lastDay - 28 }.map { it.second }
+        val earlier = scoreByDay.filter { it.first in (lastDay - 112)..(lastDay - 84) }.map { it.second }
+        val change = if (recent.size >= 3 && earlier.size >= 3) recent.average() - earlier.average() else null
+
+        val notes = buildList {
+            if (validation == null || validation.folds < MIN_FOLDS) add("Not enough history yet to test the model on weeks it hasn't seen.")
+            else if (skillBad) add("Knowing your training mix doesn't predict unseen weeks better than ignoring it, so the effects below are not reliable.")
+            else if (!skillOk) add("Knowing your training mix predicts unseen weeks about as well as ignoring it, so no effect is marked clear yet.")
+            add("Effects are associations in your own history, adjusted for temperature, indoor riding, intensity, duration, climbing, fatigue going in and your earlier level. They are not proof of cause.")
+            if (outcomes.size < Outcome.entries.size) add("Not measured often enough to use: ${(Outcome.entries - outcomes.toSet()).joinToString { it.label.lowercase() }}.")
+        }
+        return ResponseReport(
+            rides = usable.size,
+            outcomeRides = outcomes.associateWith { o -> usable.count { rows.getValue(o)[it] != null } },
+            scoreByDay = scoreByDay,
+            responses = responses,
+            fatiguePer100Tss = fit.fatigueComposite,
+            validation = validation,
+            scoreChange12w = change,
+            notes = notes,
+        )
+    }
+
+    // ---------------------------------------------------------------------------------------------
+
+    internal fun valueOf(r: ResponseRide, o: Outcome): Double? = when (o) {
+        Outcome.EFFICIENCY -> r.efficiency
+        Outcome.HR_AT_POWER -> r.hrAtRefPower
+        Outcome.DECOUPLING -> r.decouplingPct?.takeIf { abs(it) < 30 }
+        Outcome.POWER_FADE -> r.powerFadeWPerH?.takeIf { abs(it) < 150 }
+    }
+
+    /** Columns after the training types: fatigue, older volume, earlier level. Conditions follow. */
+    private const val NUISANCE = 3
+
+    /** Day-indexed training history, so each ride's features are a short kernel sum. */
+    private class Design(
+        val types: List<TrainingType>,
+        val firstDay: Long,
+        val hoursByDay: Array<DoubleArray>, // [type][day - firstDay]
+        val tssByDay: DoubleArray,
+        val allHoursByDay: DoubleArray,
+        val condCols: List<Cond>,
+    ) {
+        enum class Cond { INDOOR, IF, TEMP, HOURS, CLIMB }
+
+        /** The same history with the training calendar rotated by [days] (fatigue and volume kept). */
+        fun shifted(days: Int): Design {
+            val n = hoursByDay[0].size
+            val rot = Array(hoursByDay.size) { t -> DoubleArray(n) { d -> hoursByDay[t][(d - days).mod(n)] } }
+            return Design(types, firstDay, rot, tssByDay, allHoursByDay, condCols)
+        }
+
+        fun trainingAt(day: Long): DoubleArray = DoubleArray(types.size) { t ->
+            var s = 0.0
+            for (k in 1..WINDOW_DAYS) {
+                val d = (day - k - firstDay).toInt()
+                if (d >= 0 && d < hoursByDay[t].size) s += hoursByDay[t][d] * kernel[k]
+            }
+            s
+        }
+
+        /** Exponentially weighted TSS per week over the last week (the ride's own day excluded), in 100s. */
+        fun fatigueAt(day: Long): Double {
+            var s = 0.0; var w = 0.0
+            for (k in 1..7) {
+                val d = (day - k - firstDay).toInt()
+                val wk = exp(-k / 7.0); w += wk
+                if (d >= 0 && d < tssByDay.size) s += tssByDay[d] * wk
+            }
+            return s / w * 7 / 100.0
+        }
+
+        fun olderVolumeAt(day: Long): Double {
+            var s = 0.0
+            for (k in OLD_FROM..OLD_TO) {
+                val d = (day - k - firstDay).toInt()
+                if (d >= 0 && d < allHoursByDay.size) s += allHoursByDay[d]
+            }
+            return s / ((OLD_TO - OLD_FROM + 1) / 7.0)
+        }
+
+        fun conditions(r: ResponseRide): DoubleArray = DoubleArray(condCols.size) { c ->
+            when (condCols[c]) {
+                Cond.INDOOR -> if (r.indoor) 1.0 else 0.0
+                Cond.IF -> (r.intensityFactor ?: 0.7) - 0.7
+                Cond.TEMP -> if (!r.indoor && r.tempC != null) r.tempC - 15.0 else 0.0
+                Cond.HOURS -> r.hours - 1.5
+                Cond.CLIMB -> (r.climbMPerKm ?: 0.0)
+            }
+        }
+
+        /**
+         * Regression rows for one measure: [training per type..., fatigue, older volume, earlier
+         * level, conditions...], or null where the ride doesn't measure it or there's no earlier level.
+         * The earlier level (this measure's average over days 43-70 before) carries everything that
+         * happened before the training window, including slow drifts the training can't explain.
+         */
+        fun rows(rides: List<ResponseRide>, o: Outcome): Array<DoubleArray?> {
+            val vals = rides.map { valueOf(it, o) }
+            var lo = 0; var hi = 0; var sum = 0.0; var cnt = 0
+            return Array(rides.size) { i ->
+                val d = rides[i].day
+                // Sliding window over day-sorted rides: [d - LEVEL_TO, d - LEVEL_FROM].
+                while (hi < rides.size && rides[hi].day <= d - LEVEL_FROM) { vals[hi]?.let { sum += it; cnt++ }; hi++ }
+                while (lo < hi && rides[lo].day < d - LEVEL_TO) { vals[lo]?.let { sum -= it; cnt-- }; lo++ }
+                val y = vals[i]
+                if (y == null || cnt < 2) null
+                else trainingAt(d) + doubleArrayOf(fatigueAt(d), olderVolumeAt(d), sum / cnt) + conditions(rides[i])
+            }
+        }
+
+        companion object {
+            fun build(rides: List<ResponseRide>, types: List<TrainingType>, firstDay: Long, lastDay: Long): Design {
+                val n = (lastDay - firstDay + 1).toInt()
+                val hours = Array(types.size) { DoubleArray(n) }
+                val tss = DoubleArray(n)
+                val all = DoubleArray(n)
+                for (r in rides) {
+                    val d = (r.day - firstDay).toInt()
+                    tss[d] += r.tss; all[d] += r.hours
+                    val t = types.indexOf(r.type)
+                    if (t >= 0) hours[t][d] += r.hours
+                }
+                fun varies(xs: List<Double>) = xs.size >= 10 && sd(xs) > 1e-6
+                val conds = buildList {
+                    val indoorN = rides.count { it.indoor }
+                    if (indoorN >= 5 && rides.size - indoorN >= 5) add(Cond.INDOOR)
+                    if (varies(rides.mapNotNull { it.intensityFactor })) add(Cond.IF)
+                    if (varies(rides.filter { !it.indoor }.mapNotNull { it.tempC })) add(Cond.TEMP)
+                    if (varies(rides.map { it.hours })) add(Cond.HOURS)
+                    if (varies(rides.mapNotNull { it.climbMPerKm })) add(Cond.CLIMB)
+                }
+                return Design(types, firstDay, hours, tss, all, conds)
+            }
+        }
+    }
+
+    private class Fit(
+        /** Per measure: coefficients in its own units, in row order, and the intercept. */
+        val coef: Map<Outcome, DoubleArray>,
+        val intercept: Map<Outcome, Double>,
+        /** Per measure: SD of the condition-adjusted values (sets the common score scale). */
+        val scales: Map<Outcome, Double>,
+        val composite: DoubleArray,
+        val fatigueComposite: Double?,
+        val nTypes: Int,
+    ) {
+        private fun sign(o: Outcome) = if (o.higherIsBetter) 1.0 else -1.0
+
+        /** Ride i's composite score with its conditions taken out: higher = better form. */
+        fun adjustedScore(ride: ResponseRide, rows: Map<Outcome, Array<DoubleArray?>>, i: Int): Double? {
+            val zs = coef.keys.mapNotNull { o ->
+                val row = rows.getValue(o)[i] ?: return@mapNotNull null
+                val b = coef.getValue(o)
+                var adj = valueOf(ride, o)!! - intercept.getValue(o)
+                for (c in nTypes + NUISANCE until row.size) adj -= b[c] * row[c]
+                sign(o) * adj / scales.getValue(o)
+            }
+            return zs.takeIf { it.isNotEmpty() }?.average()
+        }
+
+        /** Full prediction of a measure for a ride (its own units). */
+        fun predict(o: Outcome, row: DoubleArray): Double {
+            val b = coef.getValue(o)
+            var p = intercept.getValue(o)
+            for (j in row.indices) p += b[j] * row[j]
+            return p
+        }
+    }
+
+    private fun fitAll(
+        rides: List<ResponseRide>, rows: Map<Outcome, Array<DoubleArray?>>, idx: List<Int>,
+        types: List<TrainingType>, prior: ResponsePrior, scales: Map<Outcome, Double>? = null,
+        useTraining: Boolean = true,
+    ): Fit? {
+        val nT = types.size
+        val coef = HashMap<Outcome, DoubleArray>()
+        val icpt = HashMap<Outcome, Double>()
+        val sc = HashMap<Outcome, Double>()
+        for ((o, all) in rows) {
+            val use = idx.filter { all[it] != null }
+            if (use.size < MIN_OUTCOME_RIDES / 2) return null
+            // Without the training mix, the type columns are left out (coefficients fixed at 0).
+            val skip = if (useTraining) 0 else nT
+            val x = use.map { all[it]!!.let { row -> if (skip == 0) row else row.copyOfRange(skip, row.size) } }
+            val y = use.map { valueOf(rides[it], o)!! }
+            val ySd = sd(y).takeIf { it > 0 } ?: return null
+            // Prior for training effects is in score units (SDs per h/week); convert to this measure's units.
+            val sign = if (o.higherIsBetter) 1.0 else -1.0
+            val p = x[0].size
+            val priorMean = DoubleArray(p) { j -> if (j < nT - skip) sign * (prior.mean[types[j]] ?: 0.0) * ySd else 0.0 }
+            val priorPrec = DoubleArray(p) { j -> if (j < nT - skip) 1.0 / (prior.sd * ySd).let { it * it } else 1e-6 }
+            val (b0, bFit) = bayesRidge(x, y, priorMean, priorPrec) ?: return null
+            val b = if (skip == 0) bFit else DoubleArray(skip) + bFit
+            coef[o] = b; icpt[o] = b0
+            sc[o] = scales?.get(o) ?: run {
+                // Scale = SD of the values once conditions are taken out.
+                val adj = x.indices.map { r -> var v = y[r]; for (c in nT + NUISANCE - skip until p) v -= bFit[c] * x[r][c]; v }
+                sd(adj).takeIf { it > 0 } ?: ySd
+            }
+        }
+        val outs = rows.keys
+        fun composite(j: Int) = outs.map { o -> (if (o.higherIsBetter) 1.0 else -1.0) * coef.getValue(o)[j] / sc.getValue(o) }.average()
+        return Fit(coef, icpt, sc, DoubleArray(nT) { composite(it) }, composite(nT), nT)
+    }
+
+    /**
+     * Maximum a posteriori linear regression with independent Gaussian priors (mean, precision) per
+     * coefficient, noise variance estimated from the data. The intercept is unpenalised.
+     */
+    private fun bayesRidge(x: List<DoubleArray>, y: List<Double>, priorMean: DoubleArray, priorPrec: DoubleArray): Pair<Double, DoubleArray>? {
+        val n = x.size; val p = x[0].size
+        // Centre columns so the intercept separates.
+        val mx = DoubleArray(p) { j -> x.sumOf { it[j] } / n }
+        val my = y.average()
+        val xtx = Array(p) { DoubleArray(p) }
+        val xty = DoubleArray(p)
+        for (i in 0 until n) {
+            val r = x[i]
+            val yc = y[i] - my
+            for (a in 0 until p) {
+                val xa = r[a] - mx[a]
+                xty[a] += xa * yc
+                for (b in a until p) xtx[a][b] += xa * (r[b] - mx[b])
+            }
+        }
+        for (a in 0 until p) for (b in 0 until a) xtx[a][b] = xtx[b][a]
+        // Noise variance: residual variance of y (an upper bound; keeps the prior's weight honest).
+        val sigma2 = y.sumOf { (it - my) * (it - my) } / (n - 1).coerceAtLeast(1)
+        for (a in 0 until p) {
+            xtx[a][a] += sigma2 * priorPrec[a]
+            xty[a] += sigma2 * priorPrec[a] * priorMean[a]
+        }
+        val b = solve(xtx, xty) ?: return null
+        var b0 = my
+        for (j in 0 until p) b0 -= b[j] * mx[j]
+        return b0 to b
+    }
+
+    /**
+     * Forward-chained validation over the second half of the history: train on everything before a
+     * cut-off, predict each measure on the next 4 weeks' rides, then move on 4 weeks. The model is
+     * compared with the same model without the training mix (fatigue, earlier level and conditions
+     * only), so skill > 0 means knowing what you trained genuinely predicts rides it hasn't seen.
+     */
+    private fun validate(
+        rides: List<ResponseRide>, rows: Map<Outcome, Array<DoubleArray?>>, usable: List<Int>,
+        types: List<TrainingType>, prior: ResponsePrior,
+    ): ResponseValidation? {
+        if (usable.isEmpty()) return null
+        val start = rides[usable.first()].day
+        val end = rides[usable.last()].day
+        var cutoff = start + (end - start) / 2
+        var se = 0.0; var seBase = 0.0; var n = 0; var folds = 0
+        while (cutoff + BLOCK_DAYS <= end + 1) {
+            val train = usable.filter { rides[it].day < cutoff }
+            val test = usable.filter { rides[it].day in cutoff until cutoff + BLOCK_DAYS }
+            val full = fitAll(rides, rows, train, types, prior)
+            val base = fitAll(rides, rows, train, types, prior, useTraining = false)
+            if (full != null && base != null && test.isNotEmpty()) {
+                var used = 0
+                for (i in test) for ((o, all) in rows) {
+                    val row = all[i] ?: continue
+                    val y = valueOf(rides[i], o)!!
+                    val s = full.scales.getValue(o)
+                    val e1 = (y - full.predict(o, row)) / s
+                    val e0 = (y - base.predict(o, row)) / s
+                    se += e1 * e1; seBase += e0 * e0; n++; used++
+                }
+                if (used > 0) folds++
+            }
+            cutoff += BLOCK_DAYS
+        }
+        if (n == 0) return null
+        return ResponseValidation(folds, n, se / n, seBase / n)
+    }
+
+    // ---- small numeric helpers (portable) --------------------------------------------------------
+
+    private fun sd(xs: List<Double>): Double {
+        if (xs.size < 2) return 0.0
+        val m = xs.average()
+        return sqrt(xs.sumOf { (it - m) * (it - m) } / (xs.size - 1))
+    }
+
+    private fun solve(a0: Array<DoubleArray>, b0: DoubleArray): DoubleArray? =
+        dev.cyclelab.core.util.Stats.solve(a0, b0)
+}
