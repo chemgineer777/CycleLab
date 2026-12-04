@@ -164,7 +164,7 @@ object ResponseModel {
         val firstDay = sorted.first().day
         val lastDay = sorted.last().day
         val types = TrainingType.entries.filter { t ->
-            sorted.filter { it.type == t }.sumOf { it.hours } >= 5.0
+            sorted.sumOf { TrainingType.hoursByType(it.type, it.hours)[t] ?: 0.0 } >= 5.0
         }
         if (types.isEmpty()) return null
 
@@ -243,7 +243,7 @@ object ResponseModel {
             val sameSign = samples.count { (it > 0) == (est > 0) }.toDouble() / samples.size.coerceAtLeast(1)
             TypeResponse(
                 type = t,
-                meanHoursPerWeek = sorted.filter { it.type == t }.sumOf { it.hours } / totalWeeks,
+                meanHoursPerWeek = sorted.sumOf { TrainingType.hoursByType(it.type, it.hours)[t] ?: 0.0 } / totalWeeks,
                 scorePerHourWeek = est,
                 scoreStdErr = se,
                 scoreLow80 = est - 1.2816 * se,
@@ -293,8 +293,11 @@ object ResponseModel {
         Outcome.POWER_FADE -> r.powerFadeWPerH?.takeIf { abs(it) < 150 }
     }
 
-    /** Columns after the training types: fatigue, older volume, earlier level. Conditions follow. */
-    private const val NUISANCE = 3
+    /**
+     * Columns after the training types: fatigue, older volume, earlier level, and hours of riding that
+     * can't be classified (no power: commutes, mountain biking). Conditions follow.
+     */
+    private const val NUISANCE = 4
 
     /** Day-indexed training history, so each ride's features are a short kernel sum. */
     private class Design(
@@ -303,6 +306,8 @@ object ResponseModel {
         val hoursByDay: Array<DoubleArray>, // [type][day - firstDay]
         val tssByDay: DoubleArray,
         val allHoursByDay: DoubleArray,
+        /** Hours of rides with no training type (no power), so they aren't silently missing from the mix. */
+        val unclassifiedByDay: DoubleArray,
         val condCols: List<Cond>,
     ) {
         enum class Cond { INDOOR, IF, TEMP, HOURS, CLIMB }
@@ -311,16 +316,21 @@ object ResponseModel {
         fun shifted(days: Int): Design {
             val n = hoursByDay[0].size
             val rot = Array(hoursByDay.size) { t -> DoubleArray(n) { d -> hoursByDay[t][(d - days).mod(n)] } }
-            return Design(types, firstDay, rot, tssByDay, allHoursByDay, condCols)
+            return Design(types, firstDay, rot, tssByDay, allHoursByDay, unclassifiedByDay, condCols)
         }
 
-        fun trainingAt(day: Long): DoubleArray = DoubleArray(types.size) { t ->
+        fun trainingAt(day: Long): DoubleArray = DoubleArray(types.size) { t -> kernelSum(hoursByDay[t], day) }
+
+        /** Kernel-weighted h/week of rides that have no training type (no power). */
+        fun unclassifiedAt(day: Long): Double = kernelSum(unclassifiedByDay, day)
+
+        private fun kernelSum(byDay: DoubleArray, day: Long): Double {
             var s = 0.0
             for (k in 1..WINDOW_DAYS) {
                 val d = (day - k - firstDay).toInt()
-                if (d >= 0 && d < hoursByDay[t].size) s += hoursByDay[t][d] * kernel[k]
+                if (d >= 0 && d < byDay.size) s += byDay[d] * kernel[k]
             }
-            s
+            return s
         }
 
         /** Exponentially weighted TSS per week over the last week (the ride's own day excluded), in 100s. */
@@ -369,7 +379,7 @@ object ResponseModel {
                 while (lo < hi && rides[lo].day < d - LEVEL_TO) { vals[lo]?.let { sum -= it; cnt-- }; lo++ }
                 val y = vals[i]
                 if (y == null || cnt < 2) null
-                else trainingAt(d) + doubleArrayOf(fatigueAt(d), olderVolumeAt(d), sum / cnt) + conditions(rides[i])
+                else trainingAt(d) + doubleArrayOf(fatigueAt(d), olderVolumeAt(d), sum / cnt, unclassifiedAt(d)) + conditions(rides[i])
             }
         }
 
@@ -379,11 +389,15 @@ object ResponseModel {
                 val hours = Array(types.size) { DoubleArray(n) }
                 val tss = DoubleArray(n)
                 val all = DoubleArray(n)
+                val unclassified = DoubleArray(n)
                 for (r in rides) {
                     val d = (r.day - firstDay).toInt()
                     tss[d] += r.tss; all[d] += r.hours
-                    val t = types.indexOf(r.type)
-                    if (t >= 0) hours[t][d] += r.hours
+                    if (r.type == null) unclassified[d] += r.hours
+                    for ((type, h) in TrainingType.hoursByType(r.type, r.hours)) {
+                        val t = types.indexOf(type)
+                        if (t >= 0) hours[t][d] += h
+                    }
                 }
                 fun varies(xs: List<Double>) = xs.size >= 10 && sd(xs) > 1e-6
                 val conds = buildList {
@@ -394,7 +408,7 @@ object ResponseModel {
                     if (varies(rides.map { it.hours })) add(Cond.HOURS)
                     if (varies(rides.mapNotNull { it.climbMPerKm })) add(Cond.CLIMB)
                 }
-                return Design(types, firstDay, hours, tss, all, conds)
+                return Design(types, firstDay, hours, tss, all, unclassified, conds)
             }
         }
     }
@@ -405,6 +419,8 @@ object ResponseModel {
         val intercept: Map<Outcome, Double>,
         /** Per measure: SD of the condition-adjusted values (sets the common score scale). */
         val scales: Map<Outcome, Double>,
+        /** Per measure: mean of the condition-adjusted values, so each measure's score is centred on 0. */
+        val centres: Map<Outcome, Double>,
         val composite: DoubleArray,
         val fatigueComposite: Double?,
         val nTypes: Int,
@@ -416,9 +432,10 @@ object ResponseModel {
             val zs = coef.keys.mapNotNull { o ->
                 val row = rows.getValue(o)[i] ?: return@mapNotNull null
                 val b = coef.getValue(o)
-                var adj = valueOf(ride, o)!! - intercept.getValue(o)
+                var adj = valueOf(ride, o)!!
                 for (c in nTypes + NUISANCE until row.size) adj -= b[c] * row[c]
-                sign(o) * adj / scales.getValue(o)
+                // Centred per measure: otherwise a ride's score would jump with which measures it has.
+                sign(o) * (adj - centres.getValue(o)) / scales.getValue(o)
             }
             return zs.takeIf { it.isNotEmpty() }?.average()
         }
@@ -441,6 +458,7 @@ object ResponseModel {
         val coef = HashMap<Outcome, DoubleArray>()
         val icpt = HashMap<Outcome, Double>()
         val sc = HashMap<Outcome, Double>()
+        val ctr = HashMap<Outcome, Double>()
         for ((o, all) in rows) {
             val use = idx.filter { all[it] != null }
             if (use.size < MIN_OUTCOME_RIDES / 2) return null
@@ -457,15 +475,14 @@ object ResponseModel {
             val (b0, bFit) = bayesRidge(x, y, priorMean, priorPrec) ?: return null
             val b = if (skip == 0) bFit else DoubleArray(skip) + bFit
             coef[o] = b; icpt[o] = b0
-            sc[o] = scales?.get(o) ?: run {
-                // Scale = SD of the values once conditions are taken out.
-                val adj = x.indices.map { r -> var v = y[r]; for (c in nT + NUISANCE - skip until p) v -= bFit[c] * x[r][c]; v }
-                sd(adj).takeIf { it > 0 } ?: ySd
-            }
+            // Scale = SD of the values once conditions are taken out; centre = their mean.
+            val adj = x.indices.map { r -> var v = y[r]; for (c in nT + NUISANCE - skip until p) v -= bFit[c] * x[r][c]; v }
+            ctr[o] = adj.average()
+            sc[o] = scales?.get(o) ?: (sd(adj).takeIf { it > 0 } ?: ySd)
         }
         val outs = rows.keys
         fun composite(j: Int) = outs.map { o -> (if (o.higherIsBetter) 1.0 else -1.0) * coef.getValue(o)[j] / sc.getValue(o) }.average()
-        return Fit(coef, icpt, sc, DoubleArray(nT) { composite(it) }, composite(nT), nT)
+        return Fit(coef, icpt, sc, ctr, DoubleArray(nT) { composite(it) }, composite(nT), nT)
     }
 
     /**

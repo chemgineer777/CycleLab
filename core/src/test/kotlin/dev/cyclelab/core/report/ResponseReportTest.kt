@@ -62,6 +62,18 @@ class ResponseReportTest {
         assertTrue(r.trust.any { "Association" in it.title })
     }
 
+    /** A ride far above everything around it is named, with what to do about it. */
+    @Test fun namesAStandoutRide() {
+        val f = season(40)
+        val ride = f.rides[80]
+        val r = assertNotNull(ResponseReportBuilder.build(f.copy(standoutEfforts = listOf(
+            dev.cyclelab.core.fitness.StandoutEffort(ride.id, ride.epochDay, 1200, 400, 330)))))
+        val note = r.trust.single { "far above" in it.title }
+        assertTrue("20-min 400 W" in note.detail && "Ignore power data" in note.detail, note.detail)
+        // All rides here have power, so there's no "riding without power" note.
+        assertTrue(r.trust.none { "has no power" in it.title })
+    }
+
     @Test fun flagsBreaksInTraining() {
         val r = assertNotNull(ResponseReportBuilder.build(season(40, gapWeeks = 20..22)))
         assertTrue(r.trust.any { "break" in it.title }, r.trust.joinToString { it.title })

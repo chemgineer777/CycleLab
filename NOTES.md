@@ -12,6 +12,25 @@ file paths, test output and error messages exactly as they were; don't paraphras
 - **Rejected approaches:** what was tried and why it was dropped.
 - **Open questions for the owner:**
 
+## 2026-12-04 19:40 UTC — `claude/project-thread-wimv0a` (v0.3.3)
+
+- **Goal (owner):** the training response report "is finding some correlation, but it should be better";
+  run it on the owner's real Garmin export and find out why.
+- **Data:** the owner's real export is private: never commit it or its numbers (this repo is public). The
+  detailed findings are in the Claude project's private memory. Export layout: FIT files are in
+  `DI_CONNECT/DI-Connect-Uploaded-Files/UploadedFiles_0-_Part<N>.zip.001/.002` (split volumes: `cat` the
+  .001 and .002 together, then unzip); most of the ~57k FIT files are non-cycling and skipped.
+- **Why findings were weak (general causes):** many rides without power (commutes, mountain biking) had no
+  training type and were missing from every per-type regression; long rides with a few hard minutes were
+  credited in full to VO2max/threshold; `ResponseModel.adjustedScore` wasn't centred per measure, so per-ride
+  scores jumped by several SDs with which measures a ride had and the 12-week change was meaningless; one
+  ride far above everything around it (likely a power meter reading high) can carry a "clear" finding.
+- **Done:** see the PR. Core 213 tests pass; app `ReportFlowTest` 2/2; APK v0.3.3 (versionCode 9) signed
+  `bd711c3e…63d27b` → `releases/cyclelab-v0.3.3-debug.apk`. Full app suite not re-run.
+- **Rejected:** classifying no-power rides by HR zones: on the owner's power rides, HR-based type agreed
+  with power-based type only 40–45%, so no-power hours are a control column instead. Loosening grading
+  thresholds: not done (owner wants real signal).
+
 ## 2026-12-04 — `claude/coach-training-efficiency-9hyx3r` at `c9c57b2` (v0.3.2)
 
 Covers all of the project's work on 2026-12-04: PRs #1–#6 on `chemgineer777/CycleLab`, all merged into

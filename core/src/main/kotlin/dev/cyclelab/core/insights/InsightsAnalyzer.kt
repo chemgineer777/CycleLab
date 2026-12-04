@@ -178,6 +178,8 @@ object InsightsAnalyzer {
         data class Window(
             val start: Long, val response: Double, val features: MutableMap<String, Double>, val block: TrainingBlock,
             val typeHours: Map<TrainingType, Double>, val typeTss: Map<TrainingType, Double>,
+            /** Hours of rides without a training type (no power), held fixed in the per-type regression. */
+            val unclassifiedHours: Double,
         )
         val windows = ArrayList<Window>()
         // Rides sorted by day once, so each window is a binary-searched slice rather than a scan of the
@@ -225,10 +227,21 @@ object InsightsAnalyzer {
                         .map { BlockSession(it.summary.id, it.day, it.metrics.sessionType, it.metrics.tss) },
                 )
                 val byType = rs.groupBy { TrainingType.of(it.metrics.sessionType) }
+                // Hours (and TSS, pro rata) per kind of training; long rides only count their session part.
+                val typeHours = HashMap<TrainingType, Double>()
+                val typeTss = HashMap<TrainingType, Double>()
+                for (r in rs) {
+                    val hrs = r.summary.movingSec / 3600.0
+                    for ((t, x) in TrainingType.hoursByType(TrainingType.of(r.metrics.sessionType), hrs)) {
+                        typeHours[t] = (typeHours[t] ?: 0.0) + x
+                        typeTss[t] = (typeTss[t] ?: 0.0) + if (hrs > 0) r.metrics.tss * x / hrs else 0.0
+                    }
+                }
                 windows += Window(
                     d, resp, features, block,
-                    typeHours = TrainingType.entries.associateWith { t -> byType[t].orEmpty().sumOf { it.summary.movingSec } / 3600.0 },
-                    typeTss = TrainingType.entries.associateWith { t -> byType[t].orEmpty().sumOf { it.metrics.tss } },
+                    typeHours = TrainingType.entries.associateWith { t -> typeHours[t] ?: 0.0 },
+                    typeTss = TrainingType.entries.associateWith { t -> typeTss[t] ?: 0.0 },
+                    unclassifiedHours = byType[null].orEmpty().sumOf { it.summary.movingSec } / 3600.0,
                 )
             }
             d += STEP_DAYS
@@ -322,7 +335,12 @@ object InsightsAnalyzer {
                 x.distinct().size >= 3 && x.max() - x.min() >= 1.0
             }
             if (types.isEmpty()) return@run emptyList()
-            val cols = types.map { t -> windows.map { it.typeHours.getValue(t) } } + listOf(windows.map { it.features["Starting CTL (fitness)"] ?: 0.0 })
+            // Controls: starting fitness, and hours ridden without power (commutes, mountain biking), so
+            // that riding the model can't classify isn't silently credited to whatever it can.
+            val unclassified = windows.map { it.unclassifiedHours }
+            val controls = listOf(windows.map { it.features["Starting CTL (fitness)"] ?: 0.0 }) +
+                (if (Stats.stdDev(unclassified).let { !it.isNaN() && it > 0 }) listOf(unclassified) else emptyList())
+            val cols = types.map { t -> windows.map { it.typeHours.getValue(t) } } + controls
             val means = cols.map { it.average() }
             val sds = cols.map { Stats.stdDev(it) }
             val ySd = Stats.stdDev(y)

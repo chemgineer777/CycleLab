@@ -159,7 +159,8 @@ object CoachAnalyzer {
                 val w = weights[m.marker] ?: return@mapNotNull null
                 m.typeEffects.firstOrNull { it.type == t }?.let { Triple(m.marker, w, it) }
             }
-            val recentHours = recent.filter { TrainingType.of(it.metrics.sessionType) == t }.sumOf { it.summary.movingSec } / 3600.0
+            // Same units as the type effects: long rides only count their session part.
+            val recentHours = recent.sumOf { TrainingType.hoursByType(TrainingType.of(it.metrics.sessionType), it.summary.movingSec / 3600.0)[t] ?: 0.0 }
             val everRidden = rides.any { TrainingType.of(it.metrics.sessionType) == t }
             if (effects.isEmpty()) {
                 return@mapNotNull if (everRidden) TypeResponse(t, null, null, Evidence.UNCLEAR, recentHours) else null
