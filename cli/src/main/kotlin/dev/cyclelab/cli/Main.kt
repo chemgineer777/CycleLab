@@ -37,6 +37,7 @@ Options:
   --tz <zone>         Time zone for day boundaries, e.g. Europe/London (default: system)
   --cache <file>      Store parsed ride summaries here; later runs only parse new files
   --json <file>       Also write the full analysis as JSON
+  --report <file>     Also write the training response report (one self-contained HTML page)
   --exclude <ids>     Comma-separated ride ids (e.g. ride-1714550400) to leave out of the analysis
   --ignore-power <ids> Ride ids whose power data is wrong; they count from heart rate only
   --ref-power <W>     Power for the "HR at reference power" trend (default ~65% of FTP)
@@ -148,6 +149,11 @@ private fun run(args: Array<String>) {
     val report = FitnessAnalyzer.analyze(summaries.values.toList(), settings, wellness = wellness)
     println(TextReport.render(report))
     opts["json"]?.let { File(it).writeText(json.encodeToString(dev.cyclelab.core.fitness.FitnessReport.serializer(), report)); System.err.println("Wrote $it") }
+    opts["report"]?.let { out ->
+        val rr = dev.cyclelab.core.report.ResponseReportBuilder.build(report) ?: fail("No rides to report on")
+        File(out).writeText(dev.cyclelab.core.report.ResponseReportHtml.render(rr, java.time.LocalDate.now().toEpochDay()))
+        System.err.println("Wrote $out")
+    }
 }
 
 private const val WELLNESS_FILE = "wellness.json"

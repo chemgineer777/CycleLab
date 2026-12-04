@@ -68,6 +68,11 @@ Key files:
 - `core/.../fitness/PowerMeters.kt` — power-meter guard: each meter vs the main (most-used) one by
   normalised EF on steady rides within ±60 days; ≥5% apart is flagged. Meter identity comes from FIT
   `device_info` (BIKE_POWER, else FITNESS_EQUIPMENT) → `RideSummary.powerMeterId` (ANALYSIS_VERSION 4).
+- `core/.../report/ResponseReport.kt`, `ResponseReportHtml.kt` — the "training response report": what went
+  with the rider's gains, with block counts, ≈independent blocks, Bonferroni-adjusted p, 95% CIs and caveats
+  measured from their data (breaks, FTP changes, season coverage). Fixed rules, no AI. Renders one
+  self-contained HTML page (no scripts, no network). App: Insights card → `ReportScreen` (WebView) and
+  Share (FileProvider `${applicationId}.reports`, `cache/reports/`). CLI: `--report <file.html>`.
 - `core/.../util/Portable.kt` — `EpochDays` (ISO dates, weekdays) and `Num` (number formatting): use
   these instead of `java.time` / `String.format` in new engine code.
 - `core/.../sync/SyncEngine.kt`, `IntervalsIcuClient.kt` — two-phase sync (recent, then resumable history
@@ -132,13 +137,13 @@ Key files:
 
 | Command | What |
 |---|---|
-| `./gradlew :core:test` | 162 engine tests (known-truth physiology, FIT edge cases, scale, sync vs fake server, exclusion) |
-| `./gradlew :app:testDebugUnitTest -ProboDir=<dir>` | 195 app tests (screens, flows, sync worker, storage, re-analysis) |
+| `./gradlew :core:test` | 191 engine tests (known-truth physiology, FIT edge cases, scale, sync vs fake server, exclusion) |
+| `./gradlew :app:testDebugUnitTest -ProboDir=<dir>` | 197 app tests (screens, flows, sync worker, storage, re-analysis) |
 | `tools/fake-icu/e2e.sh` | CLI sync end-to-end against a Python fake intervals.icu |
 | `./gradlew :app:assembleDebug` | `app/build/outputs/apk/debug/app-debug.apk` |
 | `./gradlew :cli:installDist` | `cli/build/install/cyclelab/bin/cyclelab` |
 
-Status: core 162 tests, app 195 tests, all passing in isolation. **Timing-sensitive under full-suite load**
+Status: core 191 tests, app 197 tests, all passing in isolation. **Timing-sensitive under full-suite load**
 (re-run alone before treating as real): `DemoFlowTest.freshInstall_demo_trends_rides_detail_back`,
 `ImportFlowTest` (`sendMultiple_*`, `viewFitGz`), `RecreateFlowTest.processDeathRecreation_doesNotReimportLaunchIntent`
 (the UI consumes snackbar messages on display and the tests' collector can miss them).

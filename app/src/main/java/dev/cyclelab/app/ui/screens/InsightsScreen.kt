@@ -12,7 +12,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -40,13 +42,26 @@ import dev.cyclelab.core.insights.TrainingBlock
 import kotlin.math.abs
 
 @Composable
-fun InsightsScreen(report: FitnessReport?) {
+fun InsightsScreen(report: FitnessReport?, onOpenReport: () -> Unit = {}, onShareReport: () -> Unit = {}) {
     if (report == null) { Text("Import rides to see insights.", Modifier.padding(24.dp)); return }
     val ins = report.insights
     val cc = LocalChartColors.current
     var markerIdx by rememberSaveable { mutableIntStateOf(0) }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // ---- Training response report ----------------------------------------------------------------
+        TrainingReport.build(report)?.let { rr ->
+            item {
+                SectionCard("Training response report", subtitle = "What went with your gains, with the sample sizes and confidence behind it. One page you can share.") {
+                    Text(rr.verdict, style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = onOpenReport) { Text("Open report") }
+                        OutlinedButton(onClick = onShareReport) { Text("Share") }
+                    }
+                }
+            }
+        }
         // ---- What worked -----------------------------------------------------------------------------
         item {
             SectionCard("What worked", subtitle = "Training in each 4-week block vs how your fitness markers changed over it") {

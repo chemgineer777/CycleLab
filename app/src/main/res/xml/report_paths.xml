@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Shared training response reports are written to cache/reports/ and handed out read-only. -->
+<paths>
+    <cache-path name="reports" path="reports/" />
+</paths>

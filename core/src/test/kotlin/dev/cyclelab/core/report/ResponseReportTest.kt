@@ -1,0 +1,85 @@
+package dev.cyclelab.core.report
+
+import dev.cyclelab.core.Synth
+import dev.cyclelab.core.fitness.AthleteSettings
+import dev.cyclelab.core.fitness.FitnessAnalyzer
+import dev.cyclelab.core.fitness.FitnessReport
+import dev.cyclelab.core.metrics.RideAnalyzer
+import dev.cyclelab.core.model.RideSummary
+import java.time.LocalDate
+import java.time.ZoneOffset
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class ResponseReportTest {
+    private val settings = AthleteSettings(zoneId = "UTC", weightKg = 72.0)
+    private val start = LocalDate.of(2025, 1, 6)
+
+    private fun season(weeks: Int, gapWeeks: IntRange? = null): FitnessReport {
+        var cp = 250.0
+        val out = ArrayList<RideSummary>()
+        for (w in 0 until weeks) {
+            if (gapWeeks != null && w in gapWeeks) continue
+            val threshold = (w / 4) % 2 == 1
+            for (dow in listOf(1, 3, 5, 6)) {
+                val t = start.plusWeeks(w.toLong()).plusDays(dow.toLong()).atTime(7, 30).toInstant(ZoneOffset.UTC)
+                val ride = when (dow) {
+                    6 -> Synth.testRide(t, cp)
+                    1, 3 -> if (threshold) Synth.ride(t, listOf(900 to (cp * .6).toInt(), 1200 to cp.toInt(), 300 to (cp * .5).toInt(), 1200 to cp.toInt()))
+                            else Synth.ride(t, (0 until 18).map { 300 to (cp * 0.65).toInt() })
+                    else -> Synth.ride(t, (0 until 18).map { 300 to (cp * 0.68).toInt() })
+                }
+                out += RideAnalyzer.summarize(ride)
+            }
+            cp *= if (threshold) 1.01 else 0.998
+        }
+        return FitnessAnalyzer.analyze(out, settings, today = start.plusWeeks(weeks.toLong()))
+    }
+
+    @Test fun noRides_noReport() {
+        assertNull(ResponseReportBuilder.build(FitnessAnalyzer.analyze(emptyList(), settings, today = start)))
+    }
+
+    @Test fun showsTheNumbersBehindEveryClaim() {
+        val r = assertNotNull(ResponseReportBuilder.build(season(40)))
+        assertEquals(160, r.rides)
+        assertTrue(r.verdict.isNotBlank())
+        assertTrue(r.markers.isNotEmpty())
+        r.markers.forEach { m ->
+            // Overlapping weekly-stepped 4-week blocks: about one in four is independent.
+            assertEquals(maxOf(3, m.blocks * 7 / m.horizonDays), m.independentBlocks, m.name)
+            m.correlations.forEach { c ->
+                assertTrue(c.p in 0.0..1.0 && c.pAdjusted in 0.0..1.0, "${m.name} ${c.feature} p=${c.p}")
+                assertTrue(c.pAdjusted >= c.p - 1e-12, "Bonferroni never lowers p")
+            }
+            m.typeEffects.forEach { assertTrue(it.ci95 >= 0 && !it.perHourPct.isNaN()) }
+        }
+        assertTrue(r.trust.any { "independent blocks" in it.title })
+        assertTrue(r.trust.any { "Association" in it.title })
+    }
+
+    @Test fun flagsBreaksInTraining() {
+        val r = assertNotNull(ResponseReportBuilder.build(season(40, gapWeeks = 20..22)))
+        assertTrue(r.trust.any { "break" in it.title }, r.trust.joinToString { it.title })
+    }
+
+    @Test fun shortHistory_saysSoInsteadOfGuessing() {
+        val r = assertNotNull(ResponseReportBuilder.build(season(6)))
+        assertTrue("isn't enough history" in r.verdict, r.verdict)
+    }
+
+    @Test fun html_isSelfContainedAndEscaped() {
+        val r = assertNotNull(ResponseReportBuilder.build(season(40)))
+        val html = ResponseReportHtml.render(r.copy(verdict = "Tempo <b>&</b> \"you\""), generatedDay = 20_000)
+        assertTrue(html.startsWith("<!doctype html>") && html.trimEnd().endsWith("</html>"))
+        assertTrue("Tempo &lt;b&gt;&amp;&lt;/b&gt; &quot;you&quot;" in html)
+        assertFalse("<script" in html, "no scripts")
+        assertFalse(Regex("(src|href)=\"?https?:").containsMatchIn(html), "no network resources")
+        assertFalse("NaN" in html || "Infinity" in html)
+        assertTrue("<svg" in html, "eFTP chart")
+    }
+}
