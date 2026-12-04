@@ -66,7 +66,7 @@ Key files:
   `PlanPublisher` sends a plan to the calendar, replacing only CycleLab's own events
   (`external_id` `cyclelab-…` or the "Planned by CycleLab" marker).
 - `core/.../fitness/PowerMeters.kt` — power-meter guard: each meter vs the main (most-used) one by
-  normalised EF on steady rides within ±60 days; ≥5% apart is flagged. Meter identity comes from FIT
+  normalised EF on steady rides within ±60 days; ≥20% apart is flagged (owner's choice). Meter identity comes from FIT
   `device_info` (BIKE_POWER, else FITNESS_EQUIPMENT) → `RideSummary.powerMeterId` (ANALYSIS_VERSION 4).
 - `core/.../response/ResponseModel.kt` — training-response model (prototype, `FitnessReport.trainingResponse`,
   text in `ResponseText`; not yet shown in the app). Per ride, up to four outcomes (steady-ride EF, HR at
@@ -144,13 +144,13 @@ Key files:
 
 | Command | What |
 |---|---|
-| `./gradlew :core:test` | 193 engine tests (known-truth physiology, FIT edge cases, scale, sync vs fake server, exclusion, readiness, plans, power meters, training response) |
+| `./gradlew :core:test` | 194 engine tests (known-truth physiology, FIT edge cases, scale, sync vs fake server, exclusion, readiness, plans, power meters, training response) |
 | `./gradlew :app:testDebugUnitTest -ProboDir=<dir>` | 195 app tests (screens, flows, sync worker, storage, re-analysis) |
 | `tools/fake-icu/e2e.sh` | CLI sync end-to-end against a Python fake intervals.icu |
 | `./gradlew :app:assembleDebug` | `app/build/outputs/apk/debug/app-debug.apk` |
 | `./gradlew :cli:installDist` | `cli/build/install/cyclelab/bin/cyclelab` |
 
-Status: core 193 tests, app 195 tests, all passing in isolation. **Timing-sensitive under full-suite load**
+Status: core 194 tests, app 195 tests, all passing in isolation. **Timing-sensitive under full-suite load**
 (re-run alone before treating as real): `DemoFlowTest.freshInstall_demo_trends_rides_detail_back`,
 `ImportFlowTest` (`sendMultiple_*`, `viewFitGz`), `RecreateFlowTest.processDeathRecreation_doesNotReimportLaunchIntent`
 (the UI consumes snackbar messages on display and the tests' collector can miss them).

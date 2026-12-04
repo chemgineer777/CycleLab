@@ -233,7 +233,7 @@ object FitnessAnalyzer {
             insights = insights,
             wellness = ReadinessAnalyzer.report(wellness, endDay - 365, endDay),
             readinessTrend = ReadinessAnalyzer.trend(endDay - 89, endDay, pmc, wellness),
-            powerMeters = PowerMeterGuard.analyze(dated, efByRide),
+            powerMeters = PowerMeterGuard.analyze(dated, normalizedEfficiencyByRide(dated, pmc.associate { it.epochDay to it.ctl }, adjustIntensity = false)),
             trainingResponse = ResponseModel.analyze(responseRides(dated, refPower)),
         )
         return report.copy(coach = CoachAnalyzer.analyze(report, dated, settings, endDay, wellness, plans))
@@ -403,8 +403,12 @@ object FitnessAnalyzer {
     fun normalizedEfficiency(rides: List<DatedRide>, ctlByDay: Map<Long, Double>): List<TrendPoint> =
         normalizedEfficiencyByRide(rides, ctlByDay).map { (r, ef) -> TrendPoint(r.day, ef) }
 
-    /** [normalizedEfficiency] with the ride each value came from. */
-    fun normalizedEfficiencyByRide(rides: List<DatedRide>, ctlByDay: Map<Long, Double>): List<Pair<DatedRide, Double>> {
+    /**
+     * [normalizedEfficiency] with the ride each value came from. [adjustIntensity] = false leaves
+     * intensity in: IF is power / FTP, so a meter that reads high also rides at a "higher IF", and
+     * removing the IF effect would hide exactly the difference the power-meter guard looks for.
+     */
+    fun normalizedEfficiencyByRide(rides: List<DatedRide>, ctlByDay: Map<Long, Double>, adjustIntensity: Boolean = true): List<Pair<DatedRide, Double>> {
         val steady = rides.filter { isSteadyAerobic(it) }
         if (steady.size < 12) return steady.map { it to it.summary.efficiencyFactor!! }
         val indoorN = steady.count { it.summary.indoor }
@@ -412,7 +416,7 @@ object FitnessAnalyzer {
         val outdoorTemps = steady.filter { !it.summary.indoor && it.summary.avgTempC != null }.map { it.summary.avgTempC!! }
         val useTemp = outdoorTemps.size >= 10 && Stats.stdDev(outdoorTemps) >= 3.0
         val ifs = steady.map { it.metrics.intensityFactor!! }
-        val useIf = Stats.stdDev(ifs) >= 0.03
+        val useIf = adjustIntensity && Stats.stdDev(ifs) >= 0.03
         fun tempTerm(r: DatedRide) = if (!r.summary.indoor && r.summary.avgTempC != null) r.summary.avgTempC!! - 15.0 else 0.0
         val rows = steady.map { r ->
             buildList {
