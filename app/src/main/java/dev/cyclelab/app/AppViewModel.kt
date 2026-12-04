@@ -13,6 +13,13 @@ import kotlinx.coroutines.flow.map
 import dev.cyclelab.app.data.RideStore
 import dev.cyclelab.core.coach.GoalFocus
 import dev.cyclelab.core.coach.TargetEvent
+import dev.cyclelab.core.coach.PlanSnapshot
+import dev.cyclelab.core.coach.WeekPlan
+import dev.cyclelab.core.fitness.FtpEntry
+import dev.cyclelab.core.sync.HttpStatusException
+import dev.cyclelab.core.sync.PlanPublisher
+import dev.cyclelab.core.wellness.WellnessDay
+import java.time.LocalDate
 import dev.cyclelab.core.fitness.AthleteSettings
 import dev.cyclelab.core.fitness.FitnessAnalyzer
 import dev.cyclelab.core.fitness.FitnessReport
@@ -37,6 +44,11 @@ import java.io.File
 import java.time.ZoneId
 
 data class Analysis(val report: FitnessReport?, val summaries: Map<String, RideSummary>, val computing: Boolean)
+
+private data class Inputs(
+    val summaries: Map<String, RideSummary>, val athlete: AthleteSettings,
+    val wellness: List<WellnessDay>, val plans: List<PlanSnapshot>,
+)
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val store = (app as CycleLabApp).store
@@ -67,12 +79,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Full re-analysis whenever rides or settings change (fast: works from summaries only). */
     @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
-    val analysis: StateFlow<Analysis> = combine(store.summaries, store.settings) { s, set -> s to set.athlete }
+    val analysis: StateFlow<Analysis> = combine(store.summaries, store.settings, store.wellness) { s, set, w -> Inputs(s, set.athlete, w, set.plans) }
         .debounce(150)
-        .mapLatest { (summaries, athlete) ->
-            val report = if (summaries.isEmpty()) null
-            else FitnessAnalyzer.analyze(summaries.values.toList(), athlete.copy(zoneId = ZoneId.systemDefault().id))
-            Analysis(report, summaries, computing = false)
+        .mapLatest { i ->
+            val report = if (i.summaries.isEmpty()) null
+            else FitnessAnalyzer.analyze(i.summaries.values.toList(), i.athlete.copy(zoneId = ZoneId.systemDefault().id), wellness = i.wellness, plans = i.plans)
+            Analysis(report, i.summaries, computing = false)
         }
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.Eagerly, Analysis(null, emptyMap(), computing = true))
@@ -90,6 +102,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             // Fetch anything new as soon as the app opens.
             applySchedule()
             if (store.settings.value.let { it.syncConfigured && it.autoSync }) SyncWorker.syncNow(getApplication())
+        }
+        // The coach's week becomes "the plan" when none is running, so it stays put for the week
+        // (the live suggestion changes with every ride) and can be checked against what you ride.
+        viewModelScope.launch {
+            analysis.collect { a -> a.report?.coach?.let { c -> if (store.settings.value.plans.none { it.endDay >= LocalDate.now().toEpochDay() }) adoptPlan(c.week) } }
         }
         // Surface each finished sync's summary once.
         viewModelScope.launch {
@@ -115,6 +132,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         withContext(Dispatchers.IO) { SampleSeason.write(dir, weeks = 40) }
         val r = importer.importFiles(dir.listFiles().orEmpty().sortedBy { it.name }, progress)
         dir.deleteRecursively()
+        // Demo wellness too (HRV, resting HR, sleep) so readiness and the wellness charts can be seen -
+        // but never over real wellness data.
+        if (store.wellness.value.isEmpty()) {
+            val today = LocalDate.now().toEpochDay()
+            store.saveWellness(dev.cyclelab.core.sample.SampleWellness.days(today - 40 * 7, today))
+        }
         r.describe() + " (synthetic demo data — clear it before importing your own)"
     }
 
@@ -161,6 +184,50 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun deleteEvent(id: String) = updateAthlete { a -> a.copy(events = a.events.filter { it.id != id }) }
 
+    /** Adopt the coach's current suggestion as this week's plan (replacing the rest of the running one). */
+    fun replan() = viewModelScope.launch { analysis.value.report?.coach?.week?.let { adoptPlan(it) } }
+
+    private suspend fun adoptPlan(week: WeekPlan) {
+        val sessions = week.sessions.filter { it.epochDay != null }
+        if (sessions.isEmpty()) return
+        val start = minOf(sessions.minOf { it.epochDay!! }, LocalDate.now().toEpochDay())
+        val snap = PlanSnapshot(start, sessions, week.hours, week.tss)
+        store.updateSettings { s ->
+            // A new plan takes over from its first day; older weeks stay for planned-vs-done.
+            s.copy(plans = (s.plans.filter { it.startDay < start } + snap).takeLast(MAX_PLANS))
+        }
+    }
+
+    /** Sends the running plan's remaining sessions to the intervals.icu calendar (Garmin picks them up from there). */
+    fun sendPlanToCalendar() {
+        val s = store.settings.value
+        if (!s.syncConfigured) { tasks.post("Connect intervals.icu in Settings first"); return }
+        tasks.run("Sending workouts to intervals.icu…") {
+            val today = LocalDate.now().toEpochDay()
+            val plan = store.settings.value.plans.lastOrNull { it.endDay >= today } ?: return@run "No plan to send yet"
+            try {
+                val r = withContext(Dispatchers.IO) { PlanPublisher.publish(SyncWorker.calendarFactory(s), plan.sessions, today) }
+                store.updateSettings { st -> st.copy(plans = st.plans.map { if (it.startDay == plan.startDay) it.copy(sentToCalendar = true) else it }) }
+                if (r.added == 0) "Nothing left to send this week"
+                else "Sent ${r.added} workout${if (r.added == 1) "" else "s"} to intervals.icu" + if (r.replaced > 0) " (replaced ${r.replaced} sent earlier)" else ""
+            } catch (e: HttpStatusException) {
+                "Couldn't send workouts: ${e.message}"
+            } catch (e: java.io.IOException) {
+                "Couldn't send workouts (${e.message ?: "network error"}) – try again when you're online"
+            }
+        }
+    }
+
+    /** Ignore power on every ride from one power meter (it reads off); they still count from heart rate. */
+    fun setMeterPowerIgnored(rideIds: List<String>, ignored: Boolean) = updateAthlete {
+        it.copy(powerIgnoredRideIds = if (ignored) it.powerIgnoredRideIds + rideIds else it.powerIgnoredRideIds - rideIds.toSet())
+    }
+
+    /** Add (or replace, same day) a known FTP from that date on. */
+    fun saveFtpEntry(e: FtpEntry) = updateAthlete { a -> a.copy(ftpHistory = (a.ftpHistory.filter { it.epochDay != e.epochDay } + e).sortedBy { it.epochDay }) }
+
+    fun deleteFtpEntry(epochDay: Long) = updateAthlete { a -> a.copy(ftpHistory = a.ftpHistory.filter { it.epochDay != epochDay }) }
+
     fun updateSync(athleteId: String, apiKey: String, historyFrom: String, autoSync: Boolean, syncAfter: Boolean) = viewModelScope.launch {
         val before = store.settings.value
         val newId = athleteId.trim().ifBlank { "0" }
@@ -194,6 +261,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     suspend fun loadRide(id: String): Ride? = store.loadRide(id)
+
+    private companion object { const val MAX_PLANS = 26 }
 
     private fun runBusy(start: String, block: suspend (progress: (String) -> Unit) -> String) = tasks.run(start, block)
 }

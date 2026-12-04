@@ -39,6 +39,7 @@ import dev.cyclelab.app.ui.KeyValue
 import dev.cyclelab.app.ui.SectionCard
 import dev.cyclelab.core.fitness.AthleteSettings
 import dev.cyclelab.core.fitness.FitnessReport
+import dev.cyclelab.core.fitness.FtpEntry
 
 @Composable
 fun SettingsScreen(
@@ -52,6 +53,9 @@ fun SettingsScreen(
     onDemo: () -> Unit,
     onShare: () -> Unit,
     onDeleteAll: () -> Unit,
+    onSaveFtpEntry: (FtpEntry) -> Unit = {},
+    onDeleteFtpEntry: (Long) -> Unit = {},
+    onSetMeterPowerIgnored: (List<String>, Boolean) -> Unit = { _, _ -> },
 ) {
     val a = settings.athlete
     // Typed text survives rotation (rememberSaveable) and is only reset when *that section's*
@@ -126,6 +130,10 @@ fun SettingsScreen(
             }) { Text("Save") }
         }
 
+        FtpHistoryCard(a, onSaveFtpEntry, onDeleteFtpEntry)
+
+        report?.powerMeters?.let { PowerMetersCard(it, a.powerIgnoredRideIds, onSetMeterPowerIgnored) }
+
         SectionCard("Automatic sync", subtitle = "Garmin only offers its activity API to approved companies. intervals.icu is free, syncs from Garmin Connect, and gives you a personal API key – CycleLab pulls your rides from there.") {
             OutlinedTextField(icuKey, { icuKey = it }, label = { Text("intervals.icu API key") }, singleLine = true,
                 visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
@@ -185,6 +193,8 @@ private fun SyncStatus(settings: AppSettings, progress: String?) {
     })
     KeyValue("Activities processed", "${st.processedIds.size}" + if (st.unavailableIds.isNotEmpty()) " · ${st.unavailableIds.size} not downloadable" else "")
     st.lastError?.let { KeyValue("Last error", it) }
+    // Wellness is optional: only mention it once there's something to say.
+    st.wellnessError?.let { KeyValue("Wellness (HRV, sleep)", "not downloaded: $it") }
 }
 
 private class Parsed(val value: Double?, val error: String?)

@@ -56,6 +56,20 @@ Key files:
   (from `InsightsAnalyzer`'s `TypeEffect` regression), phase from the next A/B event, CTL/TSB
   projection to race day with taper, limiters, and this week's sessions. Goal, available hours and
   events live in `AthleteSettings` (`goal`, `weeklyHoursAvailable`, `events`). `FitnessReport.coach`.
+- `core/.../wellness/Wellness.kt` — `WellnessDay` (HRV, resting HR, sleep, weight; all optional),
+  `ReadinessAnalyzer` (readiness 0–100: form/CTL sets it, wellness can only subtract), `WellnessReport`
+  (each measure only when recorded — the app hides the rest). `sync/WellnessSync.kt` fetches it.
+- `core/.../coach/PlanTracker.kt` — planned vs done: adopted `PlanSnapshot`s (stored in the app's
+  `AppSettings.plans`) matched to rides; shrinks the plan when recent plans keep being under-ridden.
+  `CoachAnalyzer.schedule` puts sessions on days; `PlannedSession.workout` holds structured steps.
+- `core/.../sync/IcuApi.kt` — intervals.icu JSON (wellness, events) and the workout text format;
+  `PlanPublisher` sends a plan to the calendar, replacing only CycleLab's own events
+  (`external_id` `cyclelab-…` or the "Planned by CycleLab" marker).
+- `core/.../fitness/PowerMeters.kt` — power-meter guard: each meter vs the main (most-used) one by
+  normalised EF on steady rides within ±60 days; ≥5% apart is flagged. Meter identity comes from FIT
+  `device_info` (BIKE_POWER, else FITNESS_EQUIPMENT) → `RideSummary.powerMeterId` (ANALYSIS_VERSION 4).
+- `core/.../util/Portable.kt` — `EpochDays` (ISO dates, weekdays) and `Num` (number formatting): use
+  these instead of `java.time` / `String.format` in new engine code.
 - `core/.../sync/SyncEngine.kt`, `IntervalsIcuClient.kt` — two-phase sync (recent, then resumable history
   backfill), checkpointed; transient failures never advance cursors; per-activity give-up after 5 runs.
 - `core/.../sample/SampleSeason.kt` — writes a realistic synthetic season of FIT files (demo data, tests).
@@ -103,9 +117,16 @@ Key files:
    `java.time` in `FitnessAnalyzer`, `InsightsAnalyzer`, `CoachAnalyzer`, `SyncEngine`, `FitnessReport`,
    `Ride`, `TextReport`; `String.format` in `CoachAnalyzer`, `InsightsAnalyzer`, `TextReport`. When
    touching one of these anyway, prefer moving it toward the portable form.
-12. **Garmin's official API** is business-only → intervals.icu (basic auth `API_KEY:<key>`, athlete `0` = me,
-   `/api/v1/athlete/{id}/activities?oldest&newest`, `/api/v1/activity/{id}/file` gzip). Strava-sourced
-   activities can't be downloaded.
+12. **Wellness is optional everywhere.** Nothing may require HRV/RHR/sleep; screens show a measure only
+   when `WellnessReport.has*` is true; readiness without wellness = training-load score; a wellness
+   download failure never fails ride sync (`SyncState.wellnessError`).
+13. **Calendar writes only touch CycleLab's own events** (see `CalendarEvent.isOurs`). Never delete or
+   edit anything else on the user's intervals.icu calendar.
+14. **Garmin's official API** is business-only → intervals.icu (basic auth `API_KEY:<key>`, athlete `0` = me,
+   `/api/v1/athlete/{id}/activities?oldest&newest`, `/api/v1/activity/{id}/file` gzip,
+   `/api/v1/athlete/{id}/wellness?oldest&newest`, `/events` GET / `DELETE /events/{id}` / `POST /events/bulk`).
+   Strava-sourced activities can't be downloaded. Workouts reach the Garmin only if the user enables
+   "Upload planned workouts" in intervals.icu's Garmin settings.
 
 ## 5. Build & test
 
@@ -127,6 +148,10 @@ re-scanning the whole history per window/day — keep it that way (binary-search
 
 Run `tools/setup-dev-env.sh` in a fresh Linux container first. Environment gotchas it handles:
 
+- **`dl.google.com` must be reachable** (Android SDK zips *and* Gradle's `google()` Maven repo, which
+  `maven.google.com` redirects to). Without it even `:core` won't configure, because the root build
+  declares the Android plugin. Engine-only workaround: a scratch Gradle build whose settings include
+  `core`/`cli` by `projectDir` with `mavenCentral()` only and the repo's version catalog.
 - `dl.google.com/android/repository/repository2-3.xml` was blocked, but direct package zips download fine
   (platform-35_r02.zip, build-tools_r35_linux.zip). `sdkmanager` can't be used.
 - Maven Central rate-limits (HTTP 429, ~11 h) some large Robolectric artefacts. The app pins
@@ -157,7 +182,9 @@ Their reports are in `conversation/transcript.md`; raw logs in `conversation/raw
 
 ## 7. Not yet verified
 
-- Never run on a physical phone, on the owner's real Garmin data, or against a real intervals.icu account.
+- The owner ran v0.2.x on their phone with real data (2026-12-04). Still unverified against the real
+  intervals.icu API: the wellness field names (`hrv`, `restingHR`, `sleepSecs`, `sleepScore`, `weight`)
+  and the events endpoints/upload format (`category=WORKOUT`, `external_id`, workout text steps).
 - The minified release APK (R8) was built but never run.
 
 ## 8. Open ideas / known limitations
@@ -165,9 +192,9 @@ Their reports are in `conversation/transcript.md`; raw logs in `conversation/raw
 - Power glitches: `PowerMath.despike` (applied in `RideAnalyzer.summarize`, ANALYSIS_VERSION 3) removes
   isolated 1–3 s spikes (>2× and ≥500 W above the surrounding 3 s on both sides) and anything >3,000 W.
   Longer bad stretches still need the manual "Ignore power data".
-- FTP history editor UI (engine supports `ftpHistory`).
-- Power-meter swap/calibration guard.
+- Power-meter guard compares meters, not one meter drifting over time (fitness changes look the same).
 - Rides uploaded >30 days after the ride date are caught only if older than the backfill reach.
 - eFTP needs genuine hard efforts; low-confidence estimates are flagged (`CpEstimate.confident`).
 - `summaries.json` single file is fine to a few thousand rides; consider Room beyond that.
-- Sync notifications; Garmin wellness data (sleep, HRV, resting HR) from the export as extra predictors.
+- Sync notifications. Wellness from a Garmin export (not just intervals.icu). HRV/RHR as "what worked"
+  inputs (only sleep is one now — HRV and RHR are partly outcomes of training).

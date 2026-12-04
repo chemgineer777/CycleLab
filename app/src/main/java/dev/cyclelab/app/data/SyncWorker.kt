@@ -15,6 +15,10 @@ import dev.cyclelab.app.CycleLabApp
 import dev.cyclelab.core.sync.IntervalsIcuClient
 import dev.cyclelab.core.sync.SyncEngine
 import dev.cyclelab.core.sync.SyncOptions
+import dev.cyclelab.core.sync.CalendarTarget
+import dev.cyclelab.core.sync.WellnessSync
+import dev.cyclelab.core.wellness.WellnessSource
+import java.time.LocalDate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
@@ -56,6 +60,17 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             store.flush()
             if (stale()) return Result.success(workDataOf(KEY_MESSAGE to "Sync restarted after your changes"))
 
+            // Wellness (HRV, resting HR, sleep): optional, so a failure here never fails the sync.
+            val wellnessSource = wellnessFactory(settings)
+            if (wellnessSource != null && report.state.lastError == null) {
+                val w = withContext(Dispatchers.IO) {
+                    WellnessSync.run(wellnessSource, store.wellness.value, store.settings.value.sync, LocalDate.now().toEpochDay(), settings.historyFromDate().toEpochDay())
+                }
+                if (stale()) return Result.success(workDataOf(KEY_MESSAGE to "Sync restarted after your changes"))
+                if (w.state.wellnessError == null) store.saveWellness(w.days)
+                store.updateSettings { if (it.syncEpoch != epoch) it else it.copy(sync = w.state) }
+            }
+
             // More history to fetch and no error: keep going in a fresh run.
             if (report.incomplete && report.state.lastError == null) enqueue(applicationContext, ExistingWorkPolicy.APPEND_OR_REPLACE)
 
@@ -73,6 +88,16 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
     companion object {
         /** Where rides come from. Replaceable in tests (e.g. a fake intervals.icu server). */
         @Volatile var sourceFactory: (dev.cyclelab.app.data.AppSettings) -> dev.cyclelab.core.sync.ActivitySource = { s ->
+            IntervalsIcuClient(s.intervalsAthleteId.ifBlank { "0" }, s.intervalsApiKey)
+        }
+
+        /** Where wellness comes from; null = don't fetch any. By default the ride source, if it can. */
+        @Volatile var wellnessFactory: (dev.cyclelab.app.data.AppSettings) -> WellnessSource? = { s ->
+            sourceFactory(s) as? WellnessSource
+        }
+
+        /** Where planned workouts are sent. Replaceable in tests. */
+        @Volatile var calendarFactory: (dev.cyclelab.app.data.AppSettings) -> CalendarTarget = { s ->
             IntervalsIcuClient(s.intervalsAthleteId.ifBlank { "0" }, s.intervalsApiKey)
         }
 

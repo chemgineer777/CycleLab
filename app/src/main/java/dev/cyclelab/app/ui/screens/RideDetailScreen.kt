@@ -113,7 +113,7 @@ fun RideDetailScreen(
 
         // ---- Streams (separate charts: never two y-axes) -----------------------------------------
         item {
-            SectionCard("Power", subtitle = "30-second average") {
+            SectionCard("Power", subtitle = "30-second average" + (summary.powerMeterName?.let { " · measured by $it" } ?: "")) {
                 val r = ride
                 if (r == null) Explainer(pending ?: "")
                 else r.streams.power?.let { p ->
