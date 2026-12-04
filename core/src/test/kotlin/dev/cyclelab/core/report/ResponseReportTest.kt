@@ -81,6 +81,10 @@ class ResponseReportTest {
         assertFalse(Regex("(src|href)=\"?https?:").containsMatchIn(html), "no network resources")
         assertFalse("NaN" in html || "Infinity" in html)
         assertTrue("<svg" in html, "eFTP chart")
+        // Markers with nothing clear collapse to one line, the numbers tucked away.
+        val plain = ResponseReportHtml.render(r, generatedDay = 20_000)
+        r.markers.filter { m -> m.blocks >= 8 && m.typeEffects.all { it.evidence == dev.cyclelab.core.insights.Evidence.UNCLEAR } && m.correlations.none { it.significant } }
+            .forEach { m -> assertTrue("Nothing stands out for ${m.name} yet" in plain, m.name) }
     }
 
     /** The ride-by-ride model shows in the report (and so in the app), briefly when it finds nothing. */

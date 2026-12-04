@@ -48,6 +48,8 @@ object ResponseReportHtml {
         r.markers.forEach { m -> marker(m) }
         model(r.model)
 
+        r.recovery?.let { recovery(it) }
+
         // ---- Trust -----------------------------------------------------------------------------
         append("<section class=band><h2>How far to trust this</h2><ul class=trust>")
         r.trust.forEach { t ->
@@ -55,9 +57,9 @@ object ResponseReportHtml {
         }
         append("</ul></section>")
 
-        append("<section class=band><h2>How it's worked out</h2><ol class=method>")
+        append("<section class=band><details><summary>How it's worked out</summary><ol class=method>")
         r.method.forEach { append("<li>${esc(it)}</li>") }
-        append("</ol></section>")
+        append("</ol></details></section>")
         append("<footer class=band>Made with CycleLab on ${esc(EpochDays.toIso(generatedDay))}. Computed from the rider's own rides by fixed formulas: no AI, no cloud.</footer>")
         append("</main></body></html>")
     }
@@ -75,6 +77,25 @@ object ResponseReportHtml {
             append("<p class=empty>Not enough blocks yet. This needs at least 8, which is about 3 months of rides with this marker.</p></section>")
             return
         }
+        val leads = m.typeEffects.filter { it.evidence != Evidence.UNCLEAR }
+        val passing = m.correlations.filter { it.significant }
+        if (leads.isEmpty() && passing.isEmpty()) {
+            // Nothing useful: say so in one line and keep the numbers out of the way.
+            append("<p class=nothing>Nothing stands out for ${esc(m.name)} yet. No kind of training has a return per hour clear of the noise, and none of the ${m.featuresTested} training features passes the significance test.</p>")
+            append("<details><summary>Show the numbers anyway</summary>")
+            forest(m); correlations(m, m.correlations.take(8)); blocks(m)
+            append("</details>")
+        } else {
+            forest(m)
+            if (passing.isNotEmpty()) correlations(m, passing)
+            append("<details><summary>More detail: all features tested, best and worst blocks</summary>")
+            correlations(m, m.correlations.take(8)); blocks(m)
+            append("</details>")
+        }
+        append("</section>")
+    }
+
+    private fun StringBuilder.forest(m: MarkerSection) {
         if (m.typeEffects.isNotEmpty()) {
             append("<h3>Return per hour of each kind of training</h3>")
             append("<p class=sub>Change in ${esc(m.name)} per hour spent on it in a 4-week block, holding the other kinds fixed. The line is the 95% confidence range: if it crosses zero, the data can't tell the effect from nothing.</p>")
@@ -90,11 +111,14 @@ object ResponseReportHtml {
             }
             append("</div>")
         }
-        if (m.correlations.isNotEmpty()) {
+    }
+
+    private fun StringBuilder.correlations(m: MarkerSection, rows: List<CorrelationRow>) {
+        if (rows.isNotEmpty()) {
             append("<h3>Which training features went with gains</h3>")
             append("<p class=sub>${m.featuresTested} features tested. p is after correcting for testing them all; it needs to be under 0.05 to count.</p>")
             append("<div class=scroll><table><thead><tr><th>Feature</th><th>ρ</th><th>p</th><th>Most ⅓</th><th>Least ⅓</th></tr></thead><tbody>")
-            m.correlations.take(8).forEach { c ->
+            rows.forEach { c ->
                 append("<tr${if (c.significant) " class=sig" else ""}><td>${esc(c.feature)}${if (c.significant) " <span class=\"ev clear\">Passes</span>" else ""}</td>")
                 append("<td>${esc(Num.signed(c.rho, 2))}</td><td>${esc(pFmt(c.pAdjusted))}</td>")
                 append("<td>${esc(Num.signed(c.topThirdPct, 1))}%</td><td>${esc(Num.signed(c.bottomThirdPct, 1))}%</td></tr>")
@@ -102,6 +126,9 @@ object ResponseReportHtml {
             append("</tbody></table></div>")
             append("<p class=sub>ρ is the rank correlation with the change in ${esc(m.name)} (−1 to +1). \"Most ⅓\" and \"Least ⅓\" are the average change in blocks with the most and least of each feature.</p>")
         }
+    }
+
+    private fun StringBuilder.blocks(m: MarkerSection) {
         if (m.best != null || m.worst != null) {
             append("<h3>Best and worst blocks</h3><div class=scroll><table class=blocks><thead><tr><th></th><th>Best</th><th>Worst</th></tr></thead><tbody>")
             val b = m.best; val w = m.worst
@@ -115,7 +142,6 @@ object ResponseReportHtml {
             row("Sessions", b?.let(::sessions), w?.let(::sessions))
             append("</tbody></table></div>")
         }
-        append("</section>")
     }
 
     /**
@@ -131,8 +157,8 @@ object ResponseReportHtml {
         }
         val found = m.responses.filter { it.evidence != Evidence.UNCLEAR }
         if (found.isEmpty()) {
-            append("<p>Nothing stands out yet. Across ${m.rides} rides, no kind of training came before better rides (efficiency, heart rate at the same power, drift) by more than chance would give. For one rider this usually takes 2 to 3 years of varied training.</p>")
-            append("<details><summary class=sub>Show the numbers</summary>")
+            append("<p class=nothing>Nothing stands out yet. Across ${m.rides} rides, no kind of training came before better rides (efficiency, heart rate at the same power, drift) by more than chance would give. For one rider this usually takes 2 to 3 years of varied training.</p>")
+            append("<details><summary>Show the numbers anyway</summary>")
             modelNumbers(m, m.responses)
             append("</details></section>")
             return
@@ -288,6 +314,66 @@ object ResponseReportHtml {
         return listOf(1.0, 2.0, 5.0, 10.0).map { it * mag }.first { it >= raw }
     }
 
+    private fun StringBuilder.recovery(c: RecoveryCost) {
+        append("<section class=band><h2>Recovery cost and rebound</h2>")
+        append("<p class=sub>How your morning readings moved over the week after each kind of session, compared with your own normal (the median of the previous ${c.baselineDays} days). ")
+        append("Every session in the previous 7 days is accounted for at once, so back-to-back sessions are separated rather than double-counted. ")
+        append("Unlike fitness, these react overnight, so every single session counts.</p>")
+        if (c.hasHrv) curveTable("HRV", "%", c.hrv, c.hrvMornings, higherIsBetter = true)
+        if (c.hasRestingHr) curveTable("Resting heart rate", " bpm", c.restingHr, c.rhrMornings, higherIsBetter = false)
+        append("<p class=sub>Each cell: the effect of one session on that morning, ± its 95% range. ")
+        append("<span class=keyneg>Orange</span> = clearly worse than normal, <span class=keypos>blue</span> = clearly better (a rebound), grey = within the noise. ")
+        append("A type needs at least ${Estimate.MIN_N} sessions before it can count as clear, and the ranges allow for bad weeks running together. ")
+        append("Sleep, alcohol, illness and stress move these readings too, and a rebound can partly be the easy days you usually take after a hard one.</p>")
+        append("</section>")
+    }
+
+    private fun StringBuilder.curveTable(title: String, unit: String, curves: List<ResponseCurve>, mornings: Int, higherIsBetter: Boolean) {
+        append("<h3>${esc(title)}</h3>")
+        val (shown, quiet) = curves.partition { cv -> cv.lags.any { it.clear } }
+        if (shown.isEmpty()) {
+            append("<p class=nothing>No clear change in your ${esc(title.lowercase())} after any kind of session yet ($mornings mornings).</p>")
+            append("<details><summary>Show the numbers anyway</summary>")
+            curveRows(unit, curves, higherIsBetter)
+            append("</details>")
+            return
+        }
+        append("<p class=sub>$mornings mornings.</p>")
+        curveRows(unit, shown, higherIsBetter)
+        if (quiet.isNotEmpty()) {
+            append("<p class=sub>No clear change after ${esc(quiet.joinToString(", ") { it.type.label.lowercase() })}.</p>")
+            append("<details><summary>Show those too</summary>")
+            curveRows(unit, quiet, higherIsBetter)
+            append("</details>")
+        }
+    }
+
+    private fun StringBuilder.curveRows(unit: String, curves: List<ResponseCurve>, higherIsBetter: Boolean) {
+        append("<div class=scroll><table class=recov><thead><tr><th>After</th>")
+        RecoveryCostAnalyzer.LAG_LABELS.forEach { append("<th>${esc(it)}</th>") }
+        append("<th>Pattern</th></tr></thead><tbody>")
+        curves.forEach { cv ->
+            append("<tr><td>${esc(cv.type.label)}<small> · ${cv.sessions}</small></td>")
+            cv.lags.forEach { e ->
+                val worse = if (higherIsBetter) e.mean < 0 else e.mean > 0
+                val cls = when { !e.clear -> "unc"; worse -> "neg"; else -> "pos" }
+                val ci = if (e.ci95.isFinite()) "±" + Num.fixed(e.ci95, 1) else ""
+                append("<td class=$cls>${esc(Num.signed(e.mean, 1))}$unit <small>${esc(ci)}</small></td>")
+            }
+            val sign = if (higherIsBetter) 1 else -1
+            val dip = cv.lags.take(3).any { it.clear && it.mean * sign < 0 }
+            val up = cv.lags.drop(1).any { it.clear && it.mean * sign > 0 }
+            val pattern = when {
+                dip && up -> "Dip, then rebound"
+                dip -> "Dip, back to normal"
+                up -> "Rebound"
+                else -> "No clear change"
+            }
+            append("<td>${esc(pattern)}</td></tr>")
+        }
+        append("</tbody></table></div>")
+    }
+
     fun esc(s: String): String = buildString(s.length) {
         s.forEach { c ->
             when (c) {
@@ -354,6 +440,11 @@ tr.sig td{font-weight:600}
 .trust li{padding:10px 0 10px 18px;border-bottom:1px solid var(--rule);position:relative}
 .trust li::before{content:"";position:absolute;left:0;top:18px;width:8px;height:8px;border-radius:50%}
 .trust li.ok::before{background:var(--pos)}.trust li.warn::before{background:var(--neg)}
+.recov td small{font-weight:400;color:var(--mut)}
+.recov td.neg{color:var(--neg);font-weight:600}.recov td.pos{color:var(--pos);font-weight:600}.recov td.unc{color:var(--ink)}.recov td.na{color:var(--mut)}
+.nothing{font-size:17px;margin:8px 0 12px}
+details{margin-top:10px}
+summary{cursor:pointer;color:var(--pos);font-weight:600;padding:6px 0}
 .method{padding-left:20px;color:var(--mut);font-size:15px}
 .method li{margin-bottom:6px}
 footer{color:var(--mut);font-size:13px;border-top:1px solid var(--rule)}
