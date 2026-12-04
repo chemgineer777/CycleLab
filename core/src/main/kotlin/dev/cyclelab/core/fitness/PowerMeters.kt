@@ -33,8 +33,8 @@ data class PowerMeterReport(val meters: List<PowerMeterInfo>, val warnings: List
  * Every power meter reads a little differently, and a new one, a battery swap or a missed zero
  * offset can shift every number by 5-10%. That would look like a sudden fitness change in eFTP,
  * the power curve and "what worked". Heart rate doesn't care which meter is fitted, so for each
- * other meter we compare its steady rides' efficiency (power per heartbeat, already normalised for
- * indoor/outdoor, intensity and heat) against rides on your main meter (the most used) within ±60
+ * other meter we compare its steady rides' efficiency (power per heartbeat, normalised for
+ * indoor/outdoor and heat, not intensity) against rides on your main meter (the most used) within ±60
  * days - close enough in time that fitness hasn't changed much.
  */
 object PowerMeterGuard {
