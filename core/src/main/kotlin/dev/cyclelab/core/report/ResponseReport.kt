@@ -33,6 +33,8 @@ data class ResponseReport(
     val markers: List<MarkerSection>,
     val trust: List<TrustNote>,
     val method: List<String>,
+    /** Next-morning HRV / resting HR after each session type; null without enough wellness data. */
+    val recovery: RecoveryCost? = null,
 )
 
 data class MarkerSection(
@@ -95,6 +97,7 @@ object ResponseReportBuilder {
             verdict = verdict(markers),
             markers = markers,
             trust = trust(r, markers),
+            recovery = r.wellness?.let { w -> RecoveryCostAnalyzer.analyze(rides, w.hrv, w.restingHr) },
             method = listOf(
                 "Your history is cut into 4-week blocks, starting a new one every week, so neighbouring blocks overlap.",
                 "For each block, each fitness marker is compared with its value one week after the block ends (adaptations take time to show).",

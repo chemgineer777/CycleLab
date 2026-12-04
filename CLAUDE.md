@@ -73,6 +73,9 @@ Key files:
   measured from their data (breaks, FTP changes, season coverage). Fixed rules, no AI. Renders one
   self-contained HTML page (no scripts, no network). App: Insights card → `ReportScreen` (WebView) and
   Share (FileProvider `${applicationId}.reports`, `cache/reports/`). CLI: `--report <file.html>`.
+  Shows only what's useful (owner's choice): markers or recovery rows with nothing clear collapse to one
+  line, numbers in `<details>`. `RecoveryCost.kt`: next-morning to day-7 HRV / resting HR after each
+  training type (distributed-lag regression vs a 28-day median, CIs widened for autocorrelation) → dip and rebound.
 - `core/.../util/Portable.kt` — `EpochDays` (ISO dates, weekdays) and `Num` (number formatting): use
   these instead of `java.time` / `String.format` in new engine code.
 - `core/.../sync/SyncEngine.kt`, `IntervalsIcuClient.kt` — two-phase sync (recent, then resumable history
@@ -137,13 +140,13 @@ Key files:
 
 | Command | What |
 |---|---|
-| `./gradlew :core:test` | 191 engine tests (known-truth physiology, FIT edge cases, scale, sync vs fake server, exclusion, readiness, plans, power meters) |
+| `./gradlew :core:test` | 196 engine tests (known-truth physiology, FIT edge cases, scale, sync vs fake server, exclusion, readiness, plans, power meters) |
 | `./gradlew :app:testDebugUnitTest -ProboDir=<dir>` | 197 app tests (screens, flows, sync worker, storage, re-analysis) |
 | `tools/fake-icu/e2e.sh` | CLI sync end-to-end against a Python fake intervals.icu |
 | `./gradlew :app:assembleDebug` | `app/build/outputs/apk/debug/app-debug.apk` |
 | `./gradlew :cli:installDist` | `cli/build/install/cyclelab/bin/cyclelab` |
 
-Status: core 191 tests, app 197 tests, all passing in isolation. **Timing-sensitive under full-suite load**
+Status: core 196 tests, app 197 tests, all passing in isolation. **Timing-sensitive under full-suite load**
 (re-run alone before treating as real): `DemoFlowTest.freshInstall_demo_trends_rides_detail_back`,
 `ImportFlowTest` (`sendMultiple_*`, `viewFitGz`), `RecreateFlowTest.processDeathRecreation_doesNotReimportLaunchIntent`
 (the UI consumes snackbar messages on display and the tests' collector can miss them).
