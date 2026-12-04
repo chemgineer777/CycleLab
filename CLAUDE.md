@@ -152,13 +152,13 @@ Key files:
 
 | Command | What |
 |---|---|
-| `./gradlew :core:test` | 197 engine tests (known-truth physiology, FIT edge cases, scale, sync vs fake server, exclusion, readiness, plans, power meters, training response) |
+| `./gradlew :core:test` | 205 engine tests (known-truth physiology, FIT edge cases, scale, sync vs fake server, exclusion, readiness, plans, power meters, training response) |
 | `./gradlew :app:testDebugUnitTest -ProboDir=<dir>` | 206 app tests (screens, flows, sync worker, storage, re-analysis) |
 | `tools/fake-icu/e2e.sh` | CLI sync end-to-end against a Python fake intervals.icu |
 | `./gradlew :app:assembleDebug` | `app/build/outputs/apk/debug/app-debug.apk` |
 | `./gradlew :cli:installDist` | `cli/build/install/cyclelab/bin/cyclelab` |
 
-Status: core 197 tests, app 206 tests (v0.3.1), all passing in isolation. Flow tests record messages through `AppTasks.onPost` (as they are posted), which fixed the old
+Status: core 205 tests, app 206 tests (v0.3.1), all passing in isolation. Flow tests record messages through `AppTasks.onPost` (as they are posted), which fixed the old
 flakes where the UI consumed a snackbar message before the tests' collector saw it.
 `ScalePerformanceTest` now times the fastest of 5 runs after a full warm-up; `analyze` is ~90–130 ms for
 1,500 rides and linear (ratio ~2.4) since the "what worked" window loop and rolling median stopped
