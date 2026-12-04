@@ -1,0 +1,187 @@
+package dev.cyclelab.core.report
+
+import dev.cyclelab.core.fitness.FitnessReport
+import dev.cyclelab.core.insights.Evidence
+import dev.cyclelab.core.insights.InsightsAnalyzer
+import dev.cyclelab.core.insights.MarkerInsight
+import dev.cyclelab.core.insights.TrainingBlock
+import dev.cyclelab.core.util.EpochDays
+import dev.cyclelab.core.util.Num
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.sqrt
+
+/**
+ * The "training response report": which kinds of training went with this rider's biggest gains, with
+ * the numbers behind every claim (how many blocks, how many of them independent, p-values after the
+ * multiple-comparison correction, confidence intervals) and caveats measured from the rider's own data.
+ *
+ * Built entirely from [FitnessReport] by fixed rules: no AI, no network. Pure Kotlin (KMP-portable).
+ */
+data class ResponseReport(
+    val firstDay: Long,
+    val lastDay: Long,
+    val rides: Int,
+    val ridesWithPower: Int,
+    val hours: Double,
+    val months: Double,
+    val eftpStart: Double?,
+    val eftpNow: Double?,
+    val eftpSeries: List<Pair<Long, Double>>,
+    /** One sentence summing up what the history shows, honest when it shows nothing. */
+    val verdict: String,
+    val markers: List<MarkerSection>,
+    val trust: List<TrustNote>,
+    val method: List<String>,
+    /** Next-morning HRV / resting HR after each session type; null without enough wellness data. */
+    val recovery: RecoveryCost? = null,
+)
+
+data class MarkerSection(
+    val name: String,
+    val description: String,
+    val horizonDays: Int,
+    /** 4-week blocks analysed (stepping weekly, so they overlap). */
+    val blocks: Int,
+    /** Roughly independent blocks: blocks × step / horizon. */
+    val independentBlocks: Int,
+    val baselinePct: Double?,
+    val typeEffects: List<TypeRow>,
+    val correlations: List<CorrelationRow>,
+    /** How many features were tested (the Bonferroni divisor). */
+    val featuresTested: Int,
+    val best: TrainingBlock?,
+    val worst: TrainingBlock?,
+)
+
+/** Change in the marker (%) per hour of this training type in a 4-week block, ±95% CI half-width. */
+data class TypeRow(val label: String, val perHourPct: Double, val ci95: Double, val hoursPerBlock: Double, val evidence: Evidence)
+
+data class CorrelationRow(
+    val feature: String,
+    val rho: Double,
+    /** Two-sided p with effective N, before correction. */
+    val p: Double,
+    /** Bonferroni-adjusted across [MarkerSection.featuresTested]. */
+    val pAdjusted: Double,
+    val topThirdPct: Double,
+    val bottomThirdPct: Double,
+    val significant: Boolean,
+)
+
+enum class TrustLevel { OK, WARN }
+
+data class TrustNote(val level: TrustLevel, val title: String, val detail: String)
+
+object ResponseReportBuilder {
+    private const val STEP_DAYS = 7
+
+    fun build(r: FitnessReport): ResponseReport? {
+        val rides = r.rides.filter { !it.excluded }.sortedBy { it.epochDay }
+        if (rides.isEmpty()) return null
+        val first = rides.first().epochDay
+        val last = rides.last().epochDay
+        // Early estimates are built from too few hard efforts and climb as data arrives, not as fitness
+        // does: chart only estimates backed by genuine hard efforts when there are any.
+        val confident = r.cpHistory.filter { it.confident && it.eftp > 0 }
+        val eftp = (confident.takeIf { it.size >= 2 } ?: r.cpHistory.filter { it.eftp > 0 }).map { it.epochDay to it.eftp }
+        val markers = r.insights.markers.map(::section)
+
+        return ResponseReport(
+            firstDay = first, lastDay = last, rides = rides.size,
+            ridesWithPower = rides.count { it.normalizedPower != null && !it.powerIgnored },
+            hours = rides.sumOf { it.movingMin } / 60.0,
+            months = (last - first) / 30.44,
+            eftpStart = eftp.firstOrNull()?.second, eftpNow = eftp.lastOrNull()?.second,
+            eftpSeries = eftp,
+            verdict = verdict(markers),
+            markers = markers,
+            trust = trust(r, markers),
+            recovery = r.wellness?.let { w -> RecoveryCostAnalyzer.analyze(rides, w.hrv, w.restingHr) },
+            method = listOf(
+                "Your history is cut into 4-week blocks, starting a new one every week, so neighbouring blocks overlap.",
+                "For each block, each fitness marker is compared with its value one week after the block ends (adaptations take time to show).",
+                "\"Return per hour\" comes from a multiple regression across blocks: the change per hour of one kind of training, holding the others and your starting fitness fixed. The ± range is a 95% confidence interval.",
+                "Correlations are Spearman rank correlations. Because blocks overlap, only about one in four is independent, and p-values use that smaller number. They are then multiplied by the number of features tested (Bonferroni), so a chance pattern rarely passes.",
+                "Evidence is \"clear\" at 2.5 standard errors from zero, \"possible\" at 1.5 to 2.5, otherwise \"unclear\".",
+                "All of this is computed on your phone from your own rides by fixed formulas; nothing is sent anywhere.",
+            ),
+        )
+    }
+
+    private fun section(m: MarkerInsight): MarkerSection {
+        val nEff = max(3, m.windows * STEP_DAYS / m.horizonDays)
+        val tested = max(1, m.correlations.size)
+        val cors = m.correlations.map { c ->
+            val df = nEff - 2.0
+            val p = if (df < 1 || c.spearman.isNaN()) 1.0 else {
+                val t = abs(c.spearman) * sqrt(df / (1 - c.spearman * c.spearman).coerceAtLeast(1e-12))
+                InsightsAnalyzer.twoSidedP(t, df)
+            }
+            CorrelationRow(c.feature, c.spearman, p, (p * tested).coerceAtMost(1.0), c.responseTopThirdPct, c.responseBottomThirdPct, c.significant)
+        }
+        return MarkerSection(
+            name = m.marker, description = m.description, horizonDays = m.horizonDays,
+            blocks = m.windows, independentBlocks = nEff, baselinePct = m.baselineResponsePct,
+            typeEffects = m.typeEffects.map { TypeRow(it.type.label, it.perHourPct, 1.96 * it.stdErrPct, it.meanHoursPerBlock, it.evidence) },
+            correlations = cors, featuresTested = tested,
+            best = m.bestBlocks.firstOrNull(), worst = m.worstBlocks.firstOrNull(),
+        )
+    }
+
+    private fun verdict(markers: List<MarkerSection>): String {
+        val usable = markers.filter { it.blocks >= 8 }
+        if (usable.isEmpty()) return "There isn't enough history yet to say what works for you: it needs roughly 3 months or more of rides with power and heart rate."
+        data class Lead(val marker: String, val row: TypeRow)
+        val leads = usable.flatMap { m -> m.typeEffects.filter { it.evidence != Evidence.UNCLEAR }.map { Lead(m.name, it) } }
+            .sortedWith(compareBy<Lead>({ it.row.evidence.ordinal }, { -abs(it.row.perHourPct) }))
+        val sigCors = usable.sumOf { m -> m.correlations.count { it.significant } }
+        if (leads.isEmpty() && sigCors == 0) {
+            val blocks = usable.maxOf { it.independentBlocks }
+            return "No kind of training stands out yet. Across about $blocks independent 4-week blocks, every difference is small enough to be chance, so the coach sticks to standard periodisation for now."
+        }
+        if (leads.isEmpty()) return "A few training features track your gains (see the correlations), but no single kind of training has a measurable return per hour yet."
+        val top = leads.first()
+        val dir = if (top.row.perHourPct > 0) "went with the biggest gains in" else "went with falls in"
+        val strength = if (top.row.evidence == Evidence.CLEAR) "clear evidence" else "possible, not yet conclusive"
+        val more = leads.drop(1).take(2).joinToString("; ") { "${it.row.label.lowercase()} for ${it.marker} (${it.row.evidence.label.lowercase()})" }
+        return "${top.row.label} $dir your ${top.marker}: ${Num.signed(top.row.perHourPct, 1)}% per hour in a 4-week block ($strength)." +
+            (if (more.isNotEmpty()) " Also: $more." else "")
+    }
+
+    private fun trust(r: FitnessReport, markers: List<MarkerSection>): List<TrustNote> {
+        val out = ArrayList<TrustNote>()
+        val rides = r.rides.filter { !it.excluded }.sortedBy { it.epochDay }
+        val nEff = markers.maxOfOrNull { it.independentBlocks } ?: 0
+        out += TrustNote(
+            if (nEff >= 12) TrustLevel.OK else TrustLevel.WARN, "About $nEff independent blocks",
+            if (nEff >= 12) "Enough to detect a strong effect; a modest one can still hide in the noise."
+            else "That's a small sample. Only strong effects can show up, and one unusual month can sway the results.",
+        )
+        // Gaps (illness, travel, injury).
+        val gaps = rides.zipWithNext().map { (a, b) -> a.epochDay to (b.epochDay - a.epochDay) }.filter { it.second >= 10 }
+        if (gaps.isNotEmpty()) {
+            val longest = gaps.maxBy { it.second }
+            out += TrustNote(TrustLevel.WARN, "${gaps.size} break${if (gaps.size == 1) "" else "s"} of 10+ days",
+                "The longest was ${longest.second} days from ${EpochDays.toIso(longest.first)}. Fitness lost to illness or time off lands in whichever block came before, which can make that training look worse than it was.")
+        }
+        // FTP changes shift zone boundaries.
+        val ftps = rides.map { it.ftpUsed }.filter { it > 0 }
+        val changes = ftps.zipWithNext().count { (a, b) -> abs(b - a) / a > 0.03 }
+        if (changes > 0) out += TrustNote(TrustLevel.WARN, "FTP moved $changes time${if (changes == 1) "" else "s"}",
+            "Zone hours are measured against the FTP of the day. After a retest, the same ride can move zones, so the zone features shift a little.")
+        // Season: most blocks in one part of the year.
+        val monthsCovered = rides.map { EpochDays.toIso(it.epochDay).substring(5, 7) }.distinct().size
+        if (monthsCovered < 10) out += TrustNote(TrustLevel.WARN, "Only $monthsCovered calendar months covered",
+            "Training type and season go together (base in winter, racing in summer), so a type can get credit for a seasonal rise.")
+        // Best-effort markers.
+        out += TrustNote(TrustLevel.WARN, "eFTP and 5-min power only move when you go hard",
+            "A block with hard efforts can look better partly because it revealed fitness rather than built it. Aerobic efficiency doesn't have this problem.")
+        val indoorShare = rides.count { it.indoor }.toDouble() / rides.size
+        if (indoorShare > 0.15) out += TrustNote(TrustLevel.OK, "${Num.fixed(indoorShare * 100, 0)}% of rides indoors",
+            "Efficiency is corrected for indoor riding, heat and intensity before it's compared.")
+        out += TrustNote(TrustLevel.OK, "Association, not proof",
+            "This shows what went with your gains in your own history. Treat a clear result as something to try on purpose, then check it here again.")
+        return out
+    }
+}
