@@ -50,4 +50,9 @@ class Ride(
     val device: DeviceReportedProfile,
     /** Local time offset where the ride happened (from the device), if recorded. */
     val utcOffsetSec: Int? = null,
+    /** The power meter (or smart trainer) that measured power, if the file says. */
+    val powerSource: PowerSource? = null,
 )
+
+/** A power-measuring sensor: [id] is stable across rides (maker + serial), [name] is for people. */
+data class PowerSource(val id: String, val name: String)

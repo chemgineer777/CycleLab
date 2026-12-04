@@ -1,5 +1,7 @@
 package dev.cyclelab.cli
 
+import kotlinx.serialization.builtins.ListSerializer
+import dev.cyclelab.core.wellness.WellnessDay
 import dev.cyclelab.core.fit.FitParser
 import dev.cyclelab.core.fit.ParseResult
 import dev.cyclelab.core.coach.EventPriority
@@ -138,10 +140,17 @@ private fun run(args: Array<String>) {
 
     cacheFile?.writeText(json.encodeToString(CacheFile.serializer(), CacheFile(cache.toMap())))
 
-    val report = FitnessAnalyzer.analyze(summaries.values.toList(), settings)
+    // Wellness saved by `cyclelab sync` (HRV, resting HR, sleep) is used when it's there.
+    val wellness = paths.filter { it.isDirectory }.map { File(it, WELLNESS_FILE) }.filter { it.exists() }.flatMap { f ->
+        runCatching { json.decodeFromString(ListSerializer(WellnessDay.serializer()), f.readText()) }
+            .getOrElse { System.err.println("Ignoring unreadable ${f.path}: ${it.message}"); emptyList() }
+    }
+    val report = FitnessAnalyzer.analyze(summaries.values.toList(), settings, wellness = wellness)
     println(TextReport.render(report))
     opts["json"]?.let { File(it).writeText(json.encodeToString(dev.cyclelab.core.fitness.FitnessReport.serializer(), report)); System.err.println("Wrote $it") }
 }
+
+private const val WELLNESS_FILE = "wellness.json"
 
 @kotlinx.serialization.Serializable
 private data class CacheFile(val entries: Map<String, RideSummary>)
@@ -207,6 +216,18 @@ private fun sync(args: List<String>) {
     ))
     System.err.println()
     println("Sync: ${report.describe()}. Listed ${report.listed}, downloaded ${report.downloaded}.")
+    // Wellness (optional): merged into <dir>/wellness.json, which the analysis picks up.
+    val wellnessFile = File(dir, WELLNESS_FILE)
+    val storedWellness = if (wellnessFile.exists()) runCatching { json.decodeFromString(ListSerializer(WellnessDay.serializer()), wellnessFile.readText()) }.getOrDefault(emptyList()) else emptyList()
+    val today = java.time.LocalDate.now().toEpochDay()
+    val historyFrom = java.time.LocalDate.parse(opts["history-from"] ?: java.time.LocalDate.now().minusYears(5).toString()).toEpochDay()
+    val w = dev.cyclelab.core.sync.WellnessSync.run(client, storedWellness, report.state, today, historyFrom)
+    if (w.state.wellnessError == null) {
+        wellnessFile.writeText(json.encodeToString(ListSerializer(WellnessDay.serializer()), w.days))
+        println("Wellness: ${w.days.size} days stored")
+    } else println("Wellness not downloaded: ${w.state.wellnessError}")
+    saved = CliSyncFile(w.state, rideIds.toSet())
+    stateFile.writeText(json.encodeToString(CliSyncFile.serializer(), saved))
     report.state.lastError?.let { println("Error: $it") }
     report.state.backfilledToDay?.let { println("History downloaded back to ${java.time.LocalDate.ofEpochDay(it)}") }
     if (report.state.lastError != null) exitProcess(2)

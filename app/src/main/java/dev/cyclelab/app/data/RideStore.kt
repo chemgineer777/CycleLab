@@ -7,6 +7,9 @@ import dev.cyclelab.core.model.Ride
 import dev.cyclelab.core.model.RideSummary
 import dev.cyclelab.core.metrics.RideAnalyzer
 import dev.cyclelab.core.sync.SyncState
+import dev.cyclelab.core.coach.PlanSnapshot
+import dev.cyclelab.core.wellness.WellnessDay
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -33,6 +36,8 @@ data class AppSettings(
     val sync: SyncState = SyncState(),
     /** Bumped when rides are deleted or the account changes: a sync started earlier must not save over it. */
     val syncEpoch: Int = 0,
+    /** Week plans adopted from the coach (newest last), for "planned vs done". */
+    val plans: List<PlanSnapshot> = emptyList(),
 ) {
     val syncConfigured: Boolean get() = intervalsApiKey.isNotBlank()
     fun historyFromDate(): java.time.LocalDate =
@@ -49,7 +54,9 @@ private data class SummaryFile(val rides: List<RideSummary>)
  * - `summaries.json` - parsed summaries (what trends/insights need), a cache of `fit/`. Writes are
  *   batched; anything missing from it on load (crash before a flush, corruption) is rebuilt from
  *   `fit/`, so the library can't silently vanish.
- * - `settings.json` - settings and sync progress.
+ * - `settings.json` - settings, sync progress and adopted week plans.
+ * - `wellness.json` - daily HRV / resting HR / sleep / weight from intervals.icu (a cache of what
+ *   intervals.icu holds: losing it only means downloading it again).
  *
  * Every JSON write is fsynced and mirrored to a `.bak` copy, used if the main file won't parse.
  */
@@ -57,6 +64,7 @@ class RideStore(private val dir: File) {
     private val json = Json { ignoreUnknownKeys = true; allowSpecialFloatingPointValues = true; encodeDefaults = true }
     private val summariesFile = File(dir, "summaries.json")
     private val settingsFile = File(dir, "settings.json")
+    private val wellnessFile = File(dir, "wellness.json")
     private val fitDir = File(dir, "fit").apply { mkdirs() }
     private val mutex = Mutex()
 
@@ -65,6 +73,10 @@ class RideStore(private val dir: File) {
 
     private val _settings = MutableStateFlow(AppSettings())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
+
+    private val _wellness = MutableStateFlow<List<WellnessDay>>(emptyList())
+    /** Daily wellness, oldest first; empty for anyone who doesn't record it. */
+    val wellness: StateFlow<List<WellnessDay>> = _wellness.asStateFlow()
 
     @Volatile private var loaded = false
     private var unflushed = 0
@@ -89,6 +101,16 @@ class RideStore(private val dir: File) {
         if (recovered.isNotEmpty()) flushLocked()
         lastFlushMs = System.currentTimeMillis()
         readJson(settingsFile, AppSettings.serializer())?.let { _settings.value = it }
+        readJson(wellnessFile, ListSerializer(WellnessDay.serializer()))?.let { _wellness.value = it }
+    }
+
+    /** Replaces the stored wellness days (the caller merges). */
+    suspend fun saveWellness(days: List<WellnessDay>) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            ensureLoadedLocked()
+            if (days != _wellness.value) writeJson(wellnessFile, json.encodeToString(ListSerializer(WellnessDay.serializer()), days))
+            _wellness.value = days
+        }
     }
 
     private fun <T> readJson(file: File, ser: kotlinx.serialization.KSerializer<T>): T? {
@@ -211,11 +233,14 @@ class RideStore(private val dir: File) {
             fitDir.listFiles()?.forEach { it.delete() }
             _summaries.value = emptyMap()
             flushLocked()
-            // Per-ride choices (excluded / power ignored) refer to rides that no longer exist.
+            // Per-ride choices (excluded / power ignored) refer to rides that no longer exist, and plans
+            // were judged against them. Wellness is re-downloaded with the rides.
             val keep = _settings.value.let {
-                it.copy(sync = SyncState(), syncEpoch = it.syncEpoch + 1,
+                it.copy(sync = SyncState(), syncEpoch = it.syncEpoch + 1, plans = emptyList(),
                     athlete = it.athlete.copy(excludedRideIds = emptySet(), powerIgnoredRideIds = emptySet()))
             }
+            writeJson(wellnessFile, "[]")
+            _wellness.value = emptyList()
             writeJson(settingsFile, json.encodeToString(AppSettings.serializer(), keep))
             _settings.value = keep
         }

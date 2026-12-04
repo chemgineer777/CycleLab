@@ -1,7 +1,12 @@
 package dev.cyclelab.core.fit
 
 import com.garmin.fit.ActivityMesg
+import com.garmin.fit.AntplusDeviceType
+import com.garmin.fit.BleDeviceType
 import com.garmin.fit.Decode
+import com.garmin.fit.DeviceInfoMesg
+import com.garmin.fit.Manufacturer
+import com.garmin.fit.SourceType
 import com.garmin.fit.FileIdMesg
 import com.garmin.fit.FitRuntimeException
 import com.garmin.fit.MaxMetDataMesg
@@ -14,6 +19,7 @@ import com.garmin.fit.SubSport
 import com.garmin.fit.UserProfileMesg
 import com.garmin.fit.ZonesTargetMesg
 import dev.cyclelab.core.model.DeviceReportedProfile
+import dev.cyclelab.core.model.PowerSource
 import dev.cyclelab.core.model.Ride
 import dev.cyclelab.core.model.RideStreams
 import java.io.BufferedInputStream
@@ -81,6 +87,8 @@ object FitParser {
         val sessions = ArrayList<SessionMesg>()
         var fileType: com.garmin.fit.File? = null
         var utcOffset: Int? = null
+        var powerMeter: PowerSource? = null
+        var trainer: PowerSource? = null
 
         val b = MesgBroadcaster(decode)
         b.addListener { m: RecordMesg ->
@@ -96,6 +104,20 @@ object FitParser {
             )
         }
         b.addListener { m: SessionMesg -> sessions += m }
+        b.addListener { m: DeviceInfoMesg ->
+            // Which sensor measured power: a power meter, or (indoors) a smart trainer. The first
+            // one with an identity wins; device_info messages repeat through the ride.
+            // Explicitly nullable: the SDK's boxed getters return null when a field is absent, and
+            // comparing the platform type directly would unbox it and throw.
+            val antplus: Short? = m.antplusDeviceType
+            val antGeneric: Short? = m.antDeviceType
+            val ble: Short? = m.bleDeviceType
+            val ant: Short? = antplus ?: antGeneric?.takeIf { m.sourceType == SourceType.ANTPLUS }
+            val isMeter = ant == AntplusDeviceType.BIKE_POWER || ble == BleDeviceType.BIKE_POWER
+            val isTrainer = ant == AntplusDeviceType.FITNESS_EQUIPMENT
+            if (isMeter && powerMeter == null) powerMeter = powerSource(m)
+            if (isTrainer && trainer == null) trainer = powerSource(m)
+        }
         b.addListener { m: FileIdMesg -> if (fileType == null) fileType = m.type }
         b.addListener { m: ActivityMesg ->
             // Garmin writes the device's local time here; the difference is the ride's UTC offset.
@@ -164,6 +186,7 @@ object FitParser {
                 totalDistanceM = cyclingSessions.mapNotNull { it.totalDistance?.toDouble() }.takeIf { it.isNotEmpty() }?.sum() ?: s?.totalDistance?.toDouble(),
                 totalAscentM = cyclingSessions.mapNotNull { it.totalAscent?.toDouble() }.takeIf { it.isNotEmpty() }?.sum() ?: s?.totalAscent?.toDouble(),
                 utcOffsetSec = utcOffset,
+                powerSource = powerMeter ?: trainer,
                 totalElapsedSec = (records.last().t - records.first().t).toInt(),
                 device = DeviceReportedProfile(
                     weightKg = profileWeight,
@@ -174,6 +197,20 @@ object FitParser {
                 ),
             )
         )
+    }
+
+    /** A sensor's identity: manufacturer plus serial (or ANT+ device number when there's no serial). */
+    private fun powerSource(m: DeviceInfoMesg): PowerSource? {
+        val makerCode: Int? = m.manufacturer
+        val maker = makerCode?.let { Manufacturer.getStringFromValue(it) }?.takeIf { it.isNotBlank() }
+            ?.lowercase()?.split('_')?.joinToString(" ") { w -> w.replaceFirstChar { it.uppercase() } }
+        val serialNo: Long? = m.serialNumber
+        val antNumber: Int? = m.antDeviceNumber
+        val serial = serialNo?.takeIf { it > 0 }?.toString()
+        val antNo = antNumber?.takeIf { it > 0 }?.toString()
+        val key = serial ?: antNo ?: return null
+        val name = listOfNotNull(maker ?: "Power meter", m.productName?.takeIf { it.isNotBlank() }).joinToString(" ")
+        return PowerSource(id = "${maker ?: makerCode ?: "?"}:$key", name = "$name ($key)")
     }
 
     /** True when the file is as long as its header says (so a decode error isn't just truncation). */

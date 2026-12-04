@@ -117,10 +117,13 @@ object Fmt {
     private val dayMonth = DateTimeFormatter.ofPattern("d MMM", Locale.getDefault())
     private val monthYear = DateTimeFormatter.ofPattern("MMM yy", Locale.getDefault())
     private val full = DateTimeFormatter.ofPattern("EEE d MMM yyyy", Locale.getDefault())
+    private val weekdayFmt = DateTimeFormatter.ofPattern("EEE d MMM", Locale.getDefault())
 
     fun day(epochDay: Long): String = LocalDate.ofEpochDay(epochDay).format(dayMonth)
     fun month(epochDay: Long): String = LocalDate.ofEpochDay(epochDay).format(monthYear)
     fun fullDate(epochDay: Long): String = LocalDate.ofEpochDay(epochDay).format(full)
+    /** "Sat 5 Dec" (planned sessions). */
+    fun weekday(epochDay: Long): String = LocalDate.ofEpochDay(epochDay).format(weekdayFmt)
     /** "3 Oct" this year, "3 Oct ’24" otherwise (records can be years old). */
     fun shortDate(epochDay: Long): String {
         val y = LocalDate.ofEpochDay(epochDay).year

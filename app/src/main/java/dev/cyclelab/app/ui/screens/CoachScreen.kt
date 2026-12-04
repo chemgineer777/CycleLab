@@ -70,6 +70,9 @@ fun CoachScreen(
     onSaveGoal: (GoalFocus, Double?) -> Unit,
     onSaveEvent: (TargetEvent) -> Unit,
     onDeleteEvent: (String) -> Unit,
+    canSendToCalendar: Boolean = false,
+    onReplan: () -> Unit = {},
+    onSendToCalendar: () -> Unit = {},
 ) {
     var editGoal by rememberSaveable { mutableStateOf(false) }
     var editingEventId by rememberSaveable { mutableStateOf<String?>(null) } // "" = new event
@@ -77,6 +80,7 @@ fun CoachScreen(
     val coach = report?.coach
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        coach?.readiness?.let { r -> item { ReadinessCard(r) } }
         if (coach != null) item { NotesCard(coach) }
 
         item {
@@ -106,7 +110,8 @@ fun CoachScreen(
             return@LazyColumn
         }
 
-        item { WeekCard(coach) }
+        item { PlanCard(coach, canSendToCalendar, onReplan, onSendToCalendar) }
+        coach.compliance?.let { pc -> if (pc.history.isNotEmpty()) item { PlanHistoryCard(pc) } }
         item { ResponsesCard(coach) }
         coach.load?.let { load ->
             if (load.projectedCtl.size >= 2) item {
@@ -157,29 +162,6 @@ fun CoachScreen(
 private fun NotesCard(c: CoachReport) {
     SectionCard("Coach", subtitle = "${c.phase.label} phase · ${c.goal.label}") {
         c.notes.forEach { Text("• $it", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(vertical = 3.dp)) }
-    }
-}
-
-@Composable
-private fun WeekCard(c: CoachReport) {
-    val w = c.week
-    SectionCard("This week", subtitle = c.phase.description) {
-        StatRow(
-            Triple("Hours", Fmt.f1(w.hours), null),
-            Triple("Load", "${w.tss.roundToInt()}", "TSS"),
-            Triple("Key sessions", "${w.sessions.count { it.type != dev.cyclelab.core.metrics.TrainingType.ENDURANCE }}", null),
-        )
-        Spacer(Modifier.height(8.dp))
-        w.sessions.forEach { s ->
-            Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                Text("${s.title} · ${Fmt.durationSec(s.minutes * 60)}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                Text(s.detail, style = MaterialTheme.typography.bodySmall)
-            }
-        }
-        Spacer(Modifier.height(6.dp))
-        Text("Mix: " + w.mix.entries.sortedByDescending { it.value }.joinToString { "${it.key.label} ${(it.value * 100).roundToInt()}%" },
-            style = MaterialTheme.typography.labelMedium)
-        w.rationale.forEach { Explainer(it) }
     }
 }
 

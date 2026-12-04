@@ -90,6 +90,20 @@ fun TrendsScreen(report: FitnessReport?, loading: Boolean, onImport: () -> Unit,
                 Triple("Form (TSB)", Fmt.signed(c.tsb, 0), formLabel(c.tsb)),
             )
         }
+        report.coach?.readiness?.let { r ->
+            item {
+                SectionCard("Readiness ${r.score}/100 · ${r.level.label}", subtitle = "How fresh you are each morning: training load" +
+                    (if (r.usesWellness.isNotEmpty()) ", adjusted for ${r.usesWellness.joinToString { it.lowercase().replace("hrv", "HRV").replace("resting hr", "resting HR") }}" else "") +
+                    ". Last 90 days.") {
+                    LineChart(
+                        listOf(LineSeries("Readiness", report.readinessTrend.map { ChartPoint(it.epochDay.toDouble(), it.value) }, cc.s1)),
+                        xLabel = { Fmt.day(it.toLong()) }, tooltipX = dateTip, dateAxis = true, tooltipY = { "${it.roundToInt()} / 100" },
+                        height = 150.dp, includeZero = true,
+                    )
+                    Explainer(r.advice)
+                }
+            }
+        }
         item { RangeChips(range) { range = it } }
         if (!hasPower) item {
             SectionCard("No power data", subtitle = "These rides have heart rate but no power meter, so FTP, power curve, zones and VO2max estimates are hidden. Fitness, fatigue and form use heart-rate stress (hrTSS).") {}
@@ -106,6 +120,49 @@ fun TrendsScreen(report: FitnessReport?, loading: Boolean, onImport: () -> Unit,
                     ),
                     xLabel = dateLabel, tooltipX = dateTip, dateAxis = true, referenceY = 0.0, height = 200.dp,
                 )
+            }
+        }
+        report.wellness?.takeIf { it.hasAny }?.let { w ->
+            // Only what you actually record is shown.
+            if (w.hasHrv) item {
+                SectionCard("HRV", subtitle = "Overnight heart-rate variability (rMSSD). Watch the 7-day line: dropping below your normal band means you're not absorbing the training.") {
+                    LineChart(
+                        buildList {
+                            add(LineSeries("Nightly", w.hrv.inRange(), cc.s1, LineStyle.Dots))
+                            add(LineSeries("7-day mean", w.hrv7d.inRange(), cc.s2))
+                            if (w.hrvBaselineLow.isNotEmpty()) add(LineSeries("Normal range", w.hrvBaselineLow.inRange(), cc.s3, LineStyle.Dashed))
+                            if (w.hrvBaselineHigh.isNotEmpty()) add(LineSeries("Normal range", w.hrvBaselineHigh.inRange(), cc.s3, LineStyle.Dashed))
+                        },
+                        xLabel = dateLabel, tooltipX = dateTip, dateAxis = true, breakGapX = 28.0, tooltipY = { "${it.roundToInt()} ms" }, minSpan = 10.0,
+                    )
+                }
+            }
+            if (w.hasRestingHr) item {
+                SectionCard("Resting heart rate", subtitle = "Morning resting HR. A rise of 5+ bpm over your normal often means fatigue, illness or poor sleep.") {
+                    LineChart(
+                        listOf(LineSeries("Daily", w.restingHr.inRange(), cc.s1, LineStyle.Dots), LineSeries("7-day mean", w.restingHr7d.inRange(), cc.s2)),
+                        xLabel = dateLabel, tooltipX = dateTip, dateAxis = true, breakGapX = 28.0, tooltipY = { "${it.roundToInt()} bpm" }, minSpan = 8.0,
+                    )
+                }
+            }
+            if (w.hasSleep) item {
+                SectionCard("Sleep", subtitle = if (w.sleepHours.size >= 7) "Hours asleep per night." else "Your device's sleep score (0–100).") {
+                    if (w.sleepHours.size >= 7) LineChart(
+                        listOf(LineSeries("Nightly", w.sleepHours.inRange(), cc.s1, LineStyle.Dots), LineSeries("7-day mean", w.sleepHours7d.inRange(), cc.s2)),
+                        xLabel = dateLabel, tooltipX = dateTip, dateAxis = true, breakGapX = 28.0, tooltipY = { "%.1f h".format(it) }, minSpan = 2.0,
+                    ) else LineChart(
+                        listOf(LineSeries("Sleep score", w.sleepScore.inRange(), cc.s1, LineStyle.Dots)),
+                        xLabel = dateLabel, tooltipX = dateTip, dateAxis = true, breakGapX = 28.0, tooltipY = { "${it.roundToInt()}" }, minSpan = 20.0,
+                    )
+                }
+            }
+            if (w.weightKg.size >= 2) item {
+                SectionCard("Weight") {
+                    LineChart(
+                        listOf(LineSeries("Weight", w.weightKg.inRange(), cc.s1, LineStyle.Dots)),
+                        xLabel = dateLabel, tooltipX = dateTip, dateAxis = true, breakGapX = 28.0, tooltipY = { "%.1f kg".format(it) }, minSpan = 3.0,
+                    )
+                }
             }
         }
         if (hasPower) item {

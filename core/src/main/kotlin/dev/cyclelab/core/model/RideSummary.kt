@@ -66,6 +66,9 @@ data class RideSummary(
     val deviceWeightKg: Double? = null,
     val deviceMaxHr: Int? = null,
     val deviceThresholdHr: Int? = null,
+    /** Power meter / smart trainer that measured power (maker + serial), when the file says. */
+    val powerMeterId: String? = null,
+    val powerMeterName: String? = null,
 )
 
 /** A slice of the ride, used to show how output and HR evolve as you tire. */

@@ -19,6 +19,10 @@ data class SyncState(
     val lastError: String? = null,
     /** Transient download failures per remote id, across runs. */
     val failureCounts: Map<String, Int> = emptyMap(),
+    /** Wellness (HRV, sleep...) has been downloaded back to this day (epoch day, inclusive). */
+    val wellnessBackfilledToDay: Long? = null,
+    /** Last wellness download problem (wellness is optional, so it never stops ride sync). */
+    val wellnessError: String? = null,
 ) {
     fun historyComplete(historyFrom: LocalDate) = backfilledToDay != null && backfilledToDay <= historyFrom.toEpochDay()
 }

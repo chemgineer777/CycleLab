@@ -82,6 +82,79 @@ data class PlannedSession(
     val title: String,
     val detail: String,
     val minutes: Int,
+    /** Suggested day (epoch day); null for plans saved before sessions were scheduled. */
+    val epochDay: Long? = null,
+    /** Structured steps (for sending to a head unit); empty = ride it by feel from [detail]. */
+    val workout: List<WorkoutBlock> = emptyList(),
+)
+
+/** One step of a structured workout, as % of FTP. A ramp goes from [lowPct] to [highPct]. */
+@Serializable
+data class WorkoutStep(val seconds: Int, val lowPct: Int, val highPct: Int = lowPct, val ramp: Boolean = false)
+
+/** Steps repeated [repeats] times, e.g. "5x (4 min hard, 4 min easy)". */
+@Serializable
+data class WorkoutBlock(val label: String, val repeats: Int, val steps: List<WorkoutStep>)
+
+/**
+ * The plan for one 7-day window as it stood when it was adopted, kept so it can be compared with
+ * what you actually rode ("planned vs done"). The live plan changes daily as rides arrive; this doesn't.
+ */
+@Serializable
+data class PlanSnapshot(
+    val startDay: Long,
+    val sessions: List<PlannedSession>,
+    val hours: Double,
+    val tss: Double,
+    /** True once these sessions were sent to the intervals.icu calendar (and on to Garmin). */
+    val sentToCalendar: Boolean = false,
+) {
+    val endDay: Long get() = startDay + 6
+}
+
+@Serializable
+enum class SessionStatus(val label: String) { DONE("Done"), SWAPPED("Different ride"), MISSED("Missed"), UPCOMING("Coming up"), TODAY("Today") }
+
+@Serializable
+data class SessionCheck(
+    val session: PlannedSession,
+    val status: SessionStatus,
+    /** The ride that fulfilled it, if any. */
+    val rideId: String? = null,
+    val rideLabel: String? = null,
+)
+
+/** One planned week against what was ridden. */
+@Serializable
+data class PlanWeek(
+    val startDay: Long,
+    val endDay: Long,
+    val finished: Boolean,
+    val plannedHours: Double,
+    val actualHours: Double,
+    val plannedTss: Double,
+    val actualTss: Double,
+    val plannedKey: Int,
+    val doneKey: Int,
+    val checks: List<SessionCheck>,
+    /** Rides in the window that no planned session accounts for. */
+    val extraRides: Int,
+    /** CTL at the end of the week minus at the start (null while in progress). */
+    val ctlChange: Double? = null,
+) {
+    /** Share of planned sessions done as planned (0-1). */
+    val completion: Double get() = if (checks.isEmpty()) 0.0 else checks.count { it.status == SessionStatus.DONE } / checks.size.toDouble()
+    val hoursRatio: Double get() = if (plannedHours > 0) actualHours / plannedHours else 0.0
+}
+
+@Serializable
+data class PlanCompliance(
+    /** The week in progress, if a plan is active. */
+    val current: PlanWeek?,
+    /** Finished weeks, newest first. */
+    val history: List<PlanWeek>,
+    /** Summary lines (how consistently plans are followed, and whether it showed in fitness). */
+    val notes: List<String>,
 )
 
 @Serializable
@@ -145,4 +218,8 @@ data class CoachReport(
     val findings: List<CoachFinding>,
     val upcoming: List<EventOutlook>,
     val caveats: List<String>,
+    /** Readiness this morning (form and, where recorded, HRV / resting HR / sleep). */
+    val readiness: dev.cyclelab.core.wellness.Readiness? = null,
+    /** Planned vs done for adopted plans. */
+    val compliance: PlanCompliance? = null,
 )

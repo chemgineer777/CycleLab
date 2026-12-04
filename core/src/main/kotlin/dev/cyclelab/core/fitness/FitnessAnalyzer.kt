@@ -1,6 +1,9 @@
 package dev.cyclelab.core.fitness
 
 import dev.cyclelab.core.coach.CoachAnalyzer
+import dev.cyclelab.core.coach.PlanSnapshot
+import dev.cyclelab.core.wellness.ReadinessAnalyzer
+import dev.cyclelab.core.wellness.WellnessDay
 import dev.cyclelab.core.insights.InsightsAnalyzer
 import dev.cyclelab.core.metrics.AthleteThresholds
 import dev.cyclelab.core.metrics.RideMetrics
@@ -35,6 +38,10 @@ object FitnessAnalyzer {
         summaries: List<RideSummary>,
         rawSettings: AthleteSettings = AthleteSettings(),
         today: LocalDate? = null,
+        /** Daily wellness (HRV, resting HR, sleep, weight) - optional; everything works without it. */
+        wellness: List<WellnessDay> = emptyList(),
+        /** Week plans you adopted, for "planned vs done". */
+        plans: List<PlanSnapshot> = emptyList(),
     ): FitnessReport {
         // Ignore impossible user values (0 W FTP, 0 kg) rather than letting them produce NaN/Infinity.
         val settings = rawSettings.copy(
@@ -95,7 +102,8 @@ object FitnessAnalyzer {
 
         val (maxHr, maxHrSource) = estimateMaxHr(rides, days, endDay, settings)
         val (lthr, lthrSource) = estimateLthr(rides, days, endDay, settings)
-        val weight = settings.weightKg ?: rides.lastOrNull { it.deviceWeightKg != null }?.deviceWeightKg
+        val wellnessWeight = wellness.lastOrNull { it.sanitised().weightKg != null && it.epochDay <= endDay }?.sanitised()?.weightKg
+        val weight = settings.weightKg ?: wellnessWeight ?: rides.lastOrNull { it.deviceWeightKg != null }?.deviceWeightKg
 
         // ---- Per-ride derived metrics ---------------------------------------------------------
         val dated = rides.mapIndexed { i, s ->
@@ -112,7 +120,8 @@ object FitnessAnalyzer {
         val vo2 = if (weight != null) best5.map { TrendPoint(it.epochDay, vo2MaxFromFiveMin(it.value, weight)) } else emptyList()
         val deviceVo2 = dated.mapNotNull { r -> r.summary.deviceVo2Max?.let { TrendPoint(r.day, it) } }
 
-        val efPoints = normalizedEfficiency(dated, pmc.associate { it.epochDay to it.ctl })
+        val efByRide = normalizedEfficiencyByRide(dated, pmc.associate { it.epochDay to it.ctl })
+        val efPoints = efByRide.map { (r, ef) -> TrendPoint(r.day, ef) }
         val efRolling = rollingMedian(efPoints, EF_ROLLING_DAYS, minPoints = 3, fromDay = days.firstOrNull() ?: endDay, toDay = endDay)
 
         // ---- Temperature & fatigue --------------------------------------------------------------
@@ -188,6 +197,7 @@ object FitnessAnalyzer {
             best5 = shortBest5,
             pmc = pmc,
             endDay = endDay,
+            sleepByDay = wellness.mapNotNull { w -> w.sanitised().sleepHours?.let { w.epochDay to it } }.toMap(),
         )
 
         val report = FitnessReport(
@@ -218,8 +228,11 @@ object FitnessAnalyzer {
             temperature = temperature,
             fatigue = fatigue,
             insights = insights,
+            wellness = ReadinessAnalyzer.report(wellness, endDay - 365, endDay),
+            readinessTrend = ReadinessAnalyzer.trend(endDay - 89, endDay, pmc, wellness),
+            powerMeters = PowerMeterGuard.analyze(dated, normalizedEfficiencyByRide(dated, pmc.associate { it.epochDay to it.ctl }, adjustIntensity = false)),
         )
-        return report.copy(coach = CoachAnalyzer.analyze(report, dated, settings, endDay))
+        return report.copy(coach = CoachAnalyzer.analyze(report, dated, settings, endDay, wellness, plans))
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -383,15 +396,23 @@ object FitnessAnalyzer {
      * estimated together from your own rides (controlling for fitness via CTL) and adjusted to an
      * outdoor, 15 degC, IF 0.70 equivalent.
      */
-    fun normalizedEfficiency(rides: List<DatedRide>, ctlByDay: Map<Long, Double>): List<TrendPoint> {
+    fun normalizedEfficiency(rides: List<DatedRide>, ctlByDay: Map<Long, Double>): List<TrendPoint> =
+        normalizedEfficiencyByRide(rides, ctlByDay).map { (r, ef) -> TrendPoint(r.day, ef) }
+
+    /**
+     * [normalizedEfficiency] with the ride each value came from. [adjustIntensity] = false leaves
+     * intensity in: IF is power / FTP, so a meter that reads high also rides at a "higher IF", and
+     * removing the IF effect would hide exactly the difference the power-meter guard looks for.
+     */
+    fun normalizedEfficiencyByRide(rides: List<DatedRide>, ctlByDay: Map<Long, Double>, adjustIntensity: Boolean = true): List<Pair<DatedRide, Double>> {
         val steady = rides.filter { isSteadyAerobic(it) }
-        if (steady.size < 12) return steady.map { TrendPoint(it.day, it.summary.efficiencyFactor!!) }
+        if (steady.size < 12) return steady.map { it to it.summary.efficiencyFactor!! }
         val indoorN = steady.count { it.summary.indoor }
         val useIndoor = indoorN >= 5 && steady.size - indoorN >= 5
         val outdoorTemps = steady.filter { !it.summary.indoor && it.summary.avgTempC != null }.map { it.summary.avgTempC!! }
         val useTemp = outdoorTemps.size >= 10 && Stats.stdDev(outdoorTemps) >= 3.0
         val ifs = steady.map { it.metrics.intensityFactor!! }
-        val useIf = Stats.stdDev(ifs) >= 0.03
+        val useIf = adjustIntensity && Stats.stdDev(ifs) >= 0.03
         fun tempTerm(r: DatedRide) = if (!r.summary.indoor && r.summary.avgTempC != null) r.summary.avgTempC!! - 15.0 else 0.0
         val rows = steady.map { r ->
             buildList {
@@ -401,14 +422,14 @@ object FitnessAnalyzer {
                 add(ctlByDay[r.day] ?: 0.0)
             }.toDoubleArray()
         }
-        val reg = Stats.ols(rows, steady.map { it.summary.efficiencyFactor!! }) ?: return steady.map { TrendPoint(it.day, it.summary.efficiencyFactor!!) }
+        val reg = Stats.ols(rows, steady.map { it.summary.efficiencyFactor!! }) ?: return steady.map { it to it.summary.efficiencyFactor!! }
         return steady.mapIndexed { i, r ->
             var k = 1
             var adj = r.summary.efficiencyFactor!!
             if (useIndoor) adj -= reg.coefficients[k++] * rows[i][k - 2]
             if (useIf) adj -= reg.coefficients[k++] * rows[i][k - 2]
             if (useTemp) adj -= reg.coefficients[k++] * rows[i][k - 2]
-            TrendPoint(r.day, adj)
+            r to adj
         }
     }
 

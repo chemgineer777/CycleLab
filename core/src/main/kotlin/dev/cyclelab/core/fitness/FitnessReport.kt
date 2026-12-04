@@ -185,4 +185,10 @@ data class FitnessReport(
     val insights: InsightsReport,
     /** Personal coaching: what works for you, your training phase and this week's plan. */
     val coach: CoachReport? = null,
+    /** HRV, resting HR, sleep and weight trends; null when no wellness data has been synced. */
+    val wellness: dev.cyclelab.core.wellness.WellnessReport? = null,
+    /** Readiness (0-100) for each of the last 90 days. */
+    val readinessTrend: List<TrendPoint> = emptyList(),
+    /** Power-meter comparison; null unless rides came from two or more meters. */
+    val powerMeters: PowerMeterReport? = null,
 )

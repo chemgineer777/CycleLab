@@ -192,6 +192,9 @@ private fun CycleLabUi(vm: AppViewModel) {
                     onSaveGoal = vm::setGoal,
                     onSaveEvent = vm::saveEvent,
                     onDeleteEvent = vm::deleteEvent,
+                    canSendToCalendar = settings.syncConfigured && busy == null,
+                    onReplan = vm::replan,
+                    onSendToCalendar = vm::sendPlanToCalendar,
                 )
             }
             composable(Tab.Insights.route) { InsightsScreen(analysis.report) }
@@ -214,6 +217,9 @@ private fun CycleLabUi(vm: AppViewModel) {
                         }
                     },
                     onDeleteAll = vm::deleteAll,
+                    onSaveFtpEntry = vm::saveFtpEntry,
+                    onDeleteFtpEntry = vm::deleteFtpEntry,
+                    onSetMeterPowerIgnored = vm::setMeterPowerIgnored,
                 )
             }
             composable("ride/{id}") { entry ->

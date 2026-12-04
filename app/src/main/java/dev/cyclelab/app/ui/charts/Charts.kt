@@ -223,7 +223,7 @@ fun LineChart(
             }
             drawTooltip(tm, cc, tooltipX(nearestX), rows.map { it.first to it.second }, cx, left, right)
         }
-        if (series.size > 1) Legend(series.map { it.name to it.color })
+        if (series.size > 1) Legend(series.map { it.name to it.color }.distinct()) // one entry per name (e.g. both edges of a band)
     }
 }
 

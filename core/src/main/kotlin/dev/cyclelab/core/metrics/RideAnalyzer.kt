@@ -15,7 +15,7 @@ object RideAnalyzer {
      * apps and the CLI re-analyse older summaries from their original FIT files.
      *  1 - initial release; 2 - dropouts, sustained max HR, multisport legs, local day, decoupling window.
      */
-    const val ANALYSIS_VERSION = 3 // 3: power spikes (meter glitches) removed before analysis
+    const val ANALYSIS_VERSION = 4 // 3: power spikes (meter glitches) removed; 4: which power meter measured the ride
 
     private const val WARMUP_SEC = 600
     private const val BLOCK_SEC = 30
@@ -73,6 +73,8 @@ object RideAnalyzer {
             deviceWeightKg = ride.device.weightKg,
             deviceMaxHr = ride.device.maxHr,
             deviceThresholdHr = ride.device.thresholdHr,
+            powerMeterId = ride.powerSource?.id?.takeIf { p != null },
+            powerMeterName = ride.powerSource?.name?.takeIf { p != null },
         )
     }
 

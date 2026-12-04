@@ -134,6 +134,8 @@ object InsightsAnalyzer {
         best5: List<TrendPoint>,
         pmc: List<PmcPoint>,
         endDay: Long,
+        /** Nightly sleep, when recorded, becomes one more thing "what worked" can test. */
+        sleepByDay: Map<Long, Double> = emptyMap(),
     ): InsightsReport {
         if (rides.isEmpty() || rides.last().day - rides.first().day < BURN_IN_DAYS + HORIZON_DAYS) {
             return InsightsReport(emptyList(), emptyList(), listOf("Not enough history yet - you need roughly 3+ months of rides with power and HR for meaningful results."))
@@ -151,7 +153,7 @@ object InsightsAnalyzer {
                 stepSeries(best5, firstDay, endDay, maxCarryDays = 14)),
         )
 
-        val results = markers.map { analyzeMarker(it, rides, ctl, firstDay, endDay) }
+        val results = markers.map { analyzeMarker(it, rides, ctl, firstDay, endDay, sleepByDay) }
         val caveats = buildList {
             add("These are correlations in your own history, not proof of cause. Blocks overlap (weekly steps, 4-week horizon), so the number of truly independent observations is roughly a quarter of the window count.")
             add("Best-effort markers (eFTP, 5-min power) only move when you actually ride hard, so blocks containing hard efforts can look better partly because they reveal fitness rather than build it.")
@@ -161,7 +163,7 @@ object InsightsAnalyzer {
         return InsightsReport(results, headlines(results), caveats)
     }
 
-    private fun analyzeMarker(m: Marker, rides: List<DatedRide>, ctl: Map<Long, Double>, firstDay: Long, endDay: Long): MarkerInsight {
+    private fun analyzeMarker(m: Marker, rides: List<DatedRide>, ctl: Map<Long, Double>, firstDay: Long, endDay: Long, sleepByDay: Map<Long, Double>): MarkerInsight {
         val h = HORIZON_DAYS
         // Adaptation trails training (and a test only reveals it afterwards), so the marker change is
         // measured over the same span shifted ADAPTATION_LAG_DAYS later than the training block.
@@ -174,7 +176,7 @@ object InsightsAnalyzer {
 
         // --- Block features ------------------------------------------------------------------
         data class Window(
-            val start: Long, val response: Double, val features: Map<String, Double>, val block: TrainingBlock,
+            val start: Long, val response: Double, val features: MutableMap<String, Double>, val block: TrainingBlock,
             val typeHours: Map<TrainingType, Double>, val typeTss: Map<TrainingType, Double>,
         )
         val windows = ArrayList<Window>()
@@ -211,6 +213,9 @@ object InsightsAnalyzer {
                     "CTL ramp over block" to ((ctl[d + h] ?: 0.0) - (ctl[d] ?: 0.0)),
                 )
                 for (t in SessionType.entries) if (t in typesPresent) features["${t.label} sessions"] = (counts[t] ?: 0).toDouble()
+                // Sleep only counts for a block when most of its nights were recorded.
+                val nights = (d until d + h).mapNotNull { sleepByDay[it] }
+                if (nights.size >= h / 2) features[SLEEP_FEATURE] = nights.average()
 
                 val block = TrainingBlock(
                     startDay = d, endDay = d + h - 1, responsePct = resp, rides = rs.size, hours = totalH,
@@ -228,6 +233,9 @@ object InsightsAnalyzer {
             }
             d += STEP_DAYS
         }
+
+        // A wellness feature is used only if every block has it (else blocks without it would read as 0).
+        if (windows.any { SLEEP_FEATURE !in it.features }) windows.forEach { it.features.remove(SLEEP_FEATURE) }
 
         // --- Per-session-type response ---------------------------------------------------------
         val allDailyResponses = (firstDay..endDay - h - ADAPTATION_LAG_DAYS).mapNotNull { response(it) }
@@ -252,7 +260,7 @@ object InsightsAnalyzer {
 
         // --- Correlations ------------------------------------------------------------------------
         val y = windows.map { it.response }
-        val featureNames = windows.first().features.keys
+        val featureNames = windows.first().features.keys.toList()
         // Overlapping windows: only about one in (horizon / step) is independent.
         val nEff = (windows.size * STEP_DAYS / h).coerceAtLeast(3)
         // ~12 features are tested per marker: correct for multiple comparisons (Bonferroni) so a
@@ -359,7 +367,10 @@ object InsightsAnalyzer {
     }
 
     /** Smallest across-block range of a feature worth correlating. */
+    const val SLEEP_FEATURE = "Average sleep (h/night)"
+
     private fun minMeaningfulRange(feature: String): Double = when {
+        feature == SLEEP_FEATURE -> 0.3           // 20 min a night
         feature.contains("hours") -> 0.5          // 30 min of a zone over 4 weeks
         feature.contains("sessions") || feature.contains("rides") || feature == "Rides" -> 2.0
         feature.contains("TSS") -> 50.0
