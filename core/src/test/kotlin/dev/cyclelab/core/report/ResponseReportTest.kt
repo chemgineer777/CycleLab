@@ -86,4 +86,29 @@ class ResponseReportTest {
         r.markers.filter { m -> m.blocks >= 8 && m.typeEffects.all { it.evidence == dev.cyclelab.core.insights.Evidence.UNCLEAR } && m.correlations.none { it.significant } }
             .forEach { m -> assertTrue("Nothing stands out for ${m.name} yet" in plain, m.name) }
     }
+
+    /** The ride-by-ride model shows in the report (and so in the app), briefly when it finds nothing. */
+    @Test fun includesTheTrainingResponseModel() {
+        val r = assertNotNull(ResponseReportBuilder.build(season(40)))
+        val m = assertNotNull(r.model, "40 weeks of power + HR rides is enough for the model")
+        assertTrue(m.responses.isNotEmpty())
+        val html = ResponseReportHtml.render(r, generatedDay = 20_000)
+        val section = html.substringAfter("id=model>").substringBefore("</section>")
+        assertTrue("What the model learned" in section)
+        assertFalse("NaN" in html || "Infinity" in html)
+        if (m.responses.none { it.evidence != dev.cyclelab.core.insights.Evidence.UNCLEAR }) {
+            // Nothing found: one sentence up front, every number folded away.
+            assertTrue("Nothing stands out yet" in section, section)
+            assertTrue(section.substringBefore("<details>").count { it == '<' } < 12, "brief: $section")
+            m.responses.forEach { assertTrue(it.type.label in section.substringAfter("<details>"), it.type.label) }
+        }
+        // A finding gets the chart, and only graded rows are charted.
+        val graded = m.copy(responses = m.responses.mapIndexed { i, t -> if (i == 0) t.copy(evidence = dev.cyclelab.core.insights.Evidence.CLEAR) else t })
+        val shown = ResponseReportHtml.render(r.copy(model = graded), generatedDay = 20_000).substringAfter("id=model>").substringBefore("</section>")
+        assertFalse("Nothing stands out" in shown)
+        assertEquals(1, Regex("class=frow").findAll(shown).count())
+        // Short history: one line saying what it needs.
+        val short = ResponseReportHtml.render(assertNotNull(ResponseReportBuilder.build(season(6))), generatedDay = 20_000)
+        assertTrue("Not enough history yet" in short.substringAfter("id=model>").substringBefore("</section>"))
+    }
 }

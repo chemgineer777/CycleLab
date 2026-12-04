@@ -125,6 +125,7 @@ object TextReport {
         ins.caveats.forEach { appendLine("  ⚠ $it") }
 
         r.coach?.let { append(renderCoach(it)) }
+        r.trainingResponse?.let { append(dev.cyclelab.core.response.ResponseText.render(it)) }
 
         r.wellness?.takeIf { it.hasAny }?.let { w ->
             h2("Wellness")

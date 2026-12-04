@@ -68,6 +68,14 @@ Key files:
 - `core/.../fitness/PowerMeters.kt` — power-meter guard: each meter vs the main (most-used) one by
   normalised EF on steady rides within ±60 days; ≥20% apart is flagged (owner's choice). Meter identity comes from FIT
   `device_info` (BIKE_POWER, else FITNESS_EQUIPMENT) → `RideSummary.powerMeterId` (ANALYSIS_VERSION 4).
+- `core/.../response/ResponseModel.kt` — training-response model (prototype, `FitnessReport.trainingResponse`,
+  text in `ResponseText`; shown as the "What the model learned" section of the training response report). Per ride, up to four outcomes (steady-ride EF, HR at
+  reference power, decoupling, power fade) are each regressed (Bayesian ridge, `ResponsePrior` for future
+  cross-rider pooling) on hours/week of each `TrainingType` over the previous 42 days (τ 21 d), fatigue
+  going in, older volume, the outcome's own earlier level (days 43–70) and ride conditions; per-type
+  effects are standardised and averaged. Uncertainty = max(8-week block bootstrap, placebo spread from
+  shifting the training calendar); evidence also needs a family-wise placebo p and forward-chained
+  validation vs the same model without training. `FitnessAnalyzer.responseRides` builds its input.
 - `core/.../report/ResponseReport.kt`, `ResponseReportHtml.kt` — the "training response report": what went
   with the rider's gains, with block counts, ≈independent blocks, Bonferroni-adjusted p, 95% CIs and caveats
   measured from their data (breaks, FTP changes, season coverage). Fixed rules, no AI. Renders one
@@ -128,9 +136,13 @@ Key files:
 12. **Wellness is optional everywhere.** Nothing may require HRV/RHR/sleep; screens show a measure only
    when `WellnessReport.has*` is true; readiness without wellness = training-load score; a wellness
    download failure never fails ride sync (`SyncState.wellnessError`).
-13. **Calendar writes only touch CycleLab's own events** (see `CalendarEvent.isOurs`). Never delete or
+13. **The training-response model must stay calibrated against drift:** form wanders for reasons
+   training can't explain, so its "could be chance" yardstick is the placebo (shifted calendar), not
+   the regression's own errors. Random seasons with drifting form must rarely grade an effect
+   (test: ≤2 of 12); 1 year of history usually grades nothing, ~3 years finds a strong responder.
+14. **Calendar writes only touch CycleLab's own events** (see `CalendarEvent.isOurs`). Never delete or
    edit anything else on the user's intervals.icu calendar.
-14. **Garmin's official API** is business-only → intervals.icu (basic auth `API_KEY:<key>`, athlete `0` = me,
+15. **Garmin's official API** is business-only → intervals.icu (basic auth `API_KEY:<key>`, athlete `0` = me,
    `/api/v1/athlete/{id}/activities?oldest&newest`, `/api/v1/activity/{id}/file` gzip,
    `/api/v1/athlete/{id}/wellness?oldest&newest`, `/events` GET / `DELETE /events/{id}` / `POST /events/bulk`).
    Strava-sourced activities can't be downloaded. Workouts reach the Garmin only if the user enables
@@ -140,13 +152,13 @@ Key files:
 
 | Command | What |
 |---|---|
-| `./gradlew :core:test` | 197 engine tests (known-truth physiology, FIT edge cases, scale, sync vs fake server, exclusion, readiness, plans, power meters) |
+| `./gradlew :core:test` | 205 engine tests (known-truth physiology, FIT edge cases, scale, sync vs fake server, exclusion, readiness, plans, power meters, training response) |
 | `./gradlew :app:testDebugUnitTest -ProboDir=<dir>` | 206 app tests (screens, flows, sync worker, storage, re-analysis) |
 | `tools/fake-icu/e2e.sh` | CLI sync end-to-end against a Python fake intervals.icu |
 | `./gradlew :app:assembleDebug` | `app/build/outputs/apk/debug/app-debug.apk` |
 | `./gradlew :cli:installDist` | `cli/build/install/cyclelab/bin/cyclelab` |
 
-Status: core 197 tests, app 206 tests (v0.3.1), all passing in isolation. Flow tests record messages through `AppTasks.onPost` (as they are posted), which fixed the old
+Status: core 205 tests, app 206 tests (v0.3.1), all passing in isolation. Flow tests record messages through `AppTasks.onPost` (as they are posted), which fixed the old
 flakes where the UI consumed a snackbar message before the tests' collector saw it.
 `ScalePerformanceTest` now times the fastest of 5 runs after a full warm-up; `analyze` is ~90–130 ms for
 1,500 rides and linear (ratio ~2.4) since the "what worked" window loop and rolling median stopped
