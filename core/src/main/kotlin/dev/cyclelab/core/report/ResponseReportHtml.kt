@@ -3,6 +3,8 @@ package dev.cyclelab.core.report
 import dev.cyclelab.core.insights.Evidence
 import dev.cyclelab.core.insights.TrainingBlock
 import dev.cyclelab.core.metrics.SessionType
+import dev.cyclelab.core.response.Outcome
+import dev.cyclelab.core.response.ResponseModelReport
 import dev.cyclelab.core.util.EpochDays
 import dev.cyclelab.core.util.Num
 import kotlin.math.abs
@@ -44,6 +46,7 @@ object ResponseReportHtml {
 
         // ---- Each marker -----------------------------------------------------------------------
         r.markers.forEach { m -> marker(m) }
+        model(r.model)
 
         // ---- Trust -----------------------------------------------------------------------------
         append("<section class=band><h2>How far to trust this</h2><ul class=trust>")
@@ -113,6 +116,81 @@ object ResponseReportHtml {
             append("</tbody></table></div>")
         }
         append("</section>")
+    }
+
+    /** The ride-by-ride training-response model: one combined score from four ride measures. */
+    private fun StringBuilder.model(m: ResponseModelReport?) {
+        append("<section class=band id=model><h2>What the model learned</h2>")
+        append("<p class=sub>Ride by ride: which training in the previous 6 weeks came before better rides, judged by higher efficiency, lower heart rate at the same power, less drift and less power fade, after allowing for heat, indoor riding, intensity, ride length, climbing and how tired you were.</p>")
+        if (m == null) {
+            append("<p class=empty>Not enough history yet. This needs about 5 months and 60 or more rides with power and heart rate.</p></section>")
+            return
+        }
+        append("<div class=figs>")
+        fig("Rides used", m.rides.toString(), m.outcomeRides.entries.joinToString(" · ") { "${it.value} ${shortOutcome(it.key)}" })
+        m.validation?.let { v ->
+            fig("Tested on unseen weeks", "${v.folds}", "4-week periods; training mix ${if (v.skill > 0) "improved" else "did not improve"} predictions by ${Num.signed(v.skill * 100, 1)}%")
+        }
+        m.scoreChange12w?.let { fig("Last 12 weeks", Num.signed(it, 2), "change in score (SDs)") }
+        append("</div>")
+        if (m.responses.isNotEmpty()) {
+            append("<h3>Effect of an extra hour a week</h3>")
+            append("<p class=sub>Change in your combined ride score per extra hour a week of each kind of training, kept up for about 6 weeks. The score is in standard deviations of your ride-to-ride variation, so +0.2 is a small but real lift. The line is the 95% range; if it crosses zero the data can't tell the effect from chance.</p>")
+            val scale = maxOf(0.2, m.responses.maxOf { abs(it.scorePerHourWeek) + 1.96 * it.scoreStdErr }) * 1.05
+            append("<div class=forest>")
+            m.responses.forEach { t ->
+                val ci = 1.96 * t.scoreStdErr
+                val lo = pos(t.scorePerHourWeek - ci, scale); val hi = pos(t.scorePerHourWeek + ci, scale); val c = pos(t.scorePerHourWeek, scale)
+                val cls = when { t.evidence == Evidence.UNCLEAR -> "unc"; t.scorePerHourWeek >= 0 -> "pos"; else -> "neg" }
+                append("<div class=frow><span class=fl>${esc(t.type.label)}<small>${esc(Num.fixed(t.meanHoursPerWeek, 1))} h/week now</small></span>")
+                append("<span class=\"ftrack $cls\"><i class=zero></i><i class=ci style=\"left:${pc(lo)};width:${pc(hi - lo)}\"></i><i class=dot style=\"left:${pc(c)}\"></i></span>")
+                append("<span class=fv>${esc(Num.signed(t.scorePerHourWeek, 2))}<small>±${esc(Num.fixed(ci, 2))}</small></span>")
+                append("<span class=\"ev ${t.evidence.name.lowercase()}\">${esc(t.evidence.label)}</span></div>")
+            }
+            append("</div>")
+
+            val outs = m.outcomeRides.keys.toList()
+            append("<h3>The same effects in each measure</h3>")
+            append("<p class=sub>Per extra hour a week. Better is up for efficiency and down for heart rate, drift and fade.</p>")
+            append("<div class=scroll><table><thead><tr><th>Training</th>")
+            outs.forEach { append("<th>${esc(shortOutcome(it).replaceFirstChar { c -> c.uppercase() })}</th>") }
+            append("</tr></thead><tbody>")
+            m.responses.forEach { t ->
+                append("<tr><td>${esc(t.type.label)}</td>")
+                outs.forEach { o ->
+                    val v = t.perOutcome[o]
+                    val text = when {
+                        v == null -> "–"
+                        o == Outcome.EFFICIENCY -> t.efficiencyPctPerHourWeek?.let { Num.signed(it, 1) + "%" } ?: Num.signed(v, 3)
+                        o == Outcome.HR_AT_POWER -> Num.signed(v, 1) + " bpm"
+                        o == Outcome.DECOUPLING -> Num.signed(v, 1) + " pts"
+                        else -> Num.signed(v, 1) + " W/h"
+                    }
+                    append("<td>${esc(text)}</td>")
+                }
+                append("</tr>")
+            }
+            append("</tbody></table></div>")
+
+            val credit = m.responses.filter { abs(it.contribution12w) >= 0.02 }.sortedByDescending { abs(it.contribution12w) }
+            if (m.scoreChange12w != null && credit.isNotEmpty()) {
+                append("<p class=sub>Over the last 12 weeks the model credits: ${esc(credit.joinToString("; ") { "${it.type.label.lowercase()} ${Num.signed(it.contribution12w, 2)}" })}.</p>")
+            }
+        }
+        m.fatiguePer100Tss?.let { append("<p class=sub>Fatigue going in: ${esc(Num.signed(it, 2))} per extra 100 TSS in the previous week.</p>") }
+        if (m.notes.isNotEmpty()) {
+            append("<ul class=trust>")
+            m.notes.forEach { append("<li class=warn>${esc(it)}</li>") }
+            append("</ul>")
+        }
+        append("</section>")
+    }
+
+    private fun shortOutcome(o: Outcome) = when (o) {
+        Outcome.EFFICIENCY -> "efficiency"
+        Outcome.HR_AT_POWER -> "HR at power"
+        Outcome.DECOUPLING -> "drift"
+        Outcome.POWER_FADE -> "power fade"
     }
 
     private fun StringBuilder.row(label: String, a: String?, b: String?) {

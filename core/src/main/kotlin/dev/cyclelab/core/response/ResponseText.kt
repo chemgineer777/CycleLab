@@ -3,9 +3,9 @@ package dev.cyclelab.core.response
 import dev.cyclelab.core.insights.Evidence
 import dev.cyclelab.core.util.Num
 
-/** Plain-text rendering of [ResponseReport] (CLI and text report). Portable: no String.format. */
+/** Plain-text rendering of [ResponseModelReport] (CLI and text report). Portable: no String.format. */
 object ResponseText {
-    fun render(r: ResponseReport): String = buildString {
+    fun render(r: ResponseModelReport): String = buildString {
         appendLine()
         appendLine("Training response model")
         appendLine("-----------------------")

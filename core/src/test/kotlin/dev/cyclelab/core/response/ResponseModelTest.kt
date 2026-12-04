@@ -105,7 +105,7 @@ class ResponseModelTest {
         }
     }
 
-    private fun show(r: ResponseReport, name: String = "") {
+    private fun show(r: ResponseModelReport, name: String = "") {
         println("$name validation: ${r.validation} skill=${r.validation?.skill}")
         for (t in r.responses) println("  ${t.type}: ${"%.3f".format(t.scorePerHourWeek)} ±${"%.3f".format(t.scoreStdErr)} [${"%.3f".format(t.scoreLow80)}, ${"%.3f".format(t.scoreHigh80)}] EF ${t.efficiencyPctPerHourWeek?.let { "%.2f".format(it) }}%/h·wk ${t.evidence} contrib12w=${"%.2f".format(t.contribution12w)}")
         println("  fatigue per 100 TSS/wk: ${r.fatiguePer100Tss}; notes: ${r.notes}")

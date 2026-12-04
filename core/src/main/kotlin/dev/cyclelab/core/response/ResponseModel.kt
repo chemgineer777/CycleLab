@@ -85,7 +85,7 @@ data class ResponseValidation(
 }
 
 @Serializable
-data class ResponseReport(
+data class ResponseModelReport(
     val rides: Int,
     val outcomeRides: Map<Outcome, Int>,
     /** Composite performance score per ride, adjusted for conditions (for charts). */
@@ -158,7 +158,7 @@ object ResponseModel {
         DoubleArray(raw.size) { raw[it] / perWeek }
     }
 
-    fun analyze(rides: List<ResponseRide>, prior: ResponsePrior = ResponsePrior()): ResponseReport? {
+    fun analyze(rides: List<ResponseRide>, prior: ResponsePrior = ResponsePrior()): ResponseModelReport? {
         val sorted = rides.sortedBy { it.day }
         if (sorted.size < MIN_RIDES || sorted.last().day - sorted.first().day < MIN_SPAN_DAYS) return null
         val firstDay = sorted.first().day
@@ -272,7 +272,7 @@ object ResponseModel {
             add("Effects are associations in your own history, adjusted for temperature, indoor riding, intensity, duration, climbing, fatigue going in and your earlier level. They are not proof of cause.")
             if (outcomes.size < Outcome.entries.size) add("Not measured often enough to use: ${(Outcome.entries - outcomes.toSet()).joinToString { it.label.lowercase() }}.")
         }
-        return ResponseReport(
+        return ResponseModelReport(
             rides = usable.size,
             outcomeRides = outcomes.associateWith { o -> usable.count { rows.getValue(o)[it] != null } },
             scoreByDay = scoreByDay,
@@ -489,9 +489,14 @@ object ResponseModel {
             }
         }
         for (a in 0 until p) for (b in 0 until a) xtx[a][b] = xtx[b][a]
+        // A column that doesn't vary among these rides (e.g. every steady ride the same length) can't be
+        // estimated: pin its coefficient to the prior instead of making the system singular.
+        val flat = BooleanArray(p) { xtx[it][it] <= 1e-9 * n }
+        for (a in 0 until p) if (flat[a]) { for (c in 0 until p) { xtx[a][c] = 0.0; xtx[c][a] = 0.0 }; xtx[a][a] = 1.0; xty[a] = 0.0 }
         // Noise variance: residual variance of y (an upper bound; keeps the prior's weight honest).
         val sigma2 = y.sumOf { (it - my) * (it - my) } / (n - 1).coerceAtLeast(1)
         for (a in 0 until p) {
+            if (flat[a]) { xty[a] = priorMean[a]; continue }
             xtx[a][a] += sigma2 * priorPrec[a]
             xty[a] += sigma2 * priorPrec[a] * priorMean[a]
         }

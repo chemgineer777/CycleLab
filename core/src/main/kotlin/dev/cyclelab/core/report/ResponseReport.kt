@@ -5,6 +5,7 @@ import dev.cyclelab.core.insights.Evidence
 import dev.cyclelab.core.insights.InsightsAnalyzer
 import dev.cyclelab.core.insights.MarkerInsight
 import dev.cyclelab.core.insights.TrainingBlock
+import dev.cyclelab.core.response.ResponseModelReport
 import dev.cyclelab.core.util.EpochDays
 import dev.cyclelab.core.util.Num
 import kotlin.math.abs
@@ -33,6 +34,8 @@ data class ResponseReport(
     val markers: List<MarkerSection>,
     val trust: List<TrustNote>,
     val method: List<String>,
+    /** The per-ride training-response model (all four ride measures); null until there's enough history. */
+    val model: ResponseModelReport? = null,
 )
 
 data class MarkerSection(
@@ -101,8 +104,11 @@ object ResponseReportBuilder {
                 "\"Return per hour\" comes from a multiple regression across blocks: the change per hour of one kind of training, holding the others and your starting fitness fixed. The ± range is a 95% confidence interval.",
                 "Correlations are Spearman rank correlations. Because blocks overlap, only about one in four is independent, and p-values use that smaller number. They are then multiplied by the number of features tested (Bonferroni), so a chance pattern rarely passes.",
                 "Evidence is \"clear\" at 2.5 standard errors from zero, \"possible\" at 1.5 to 2.5, otherwise \"unclear\".",
+                "\"What the model learned\" works ride by ride instead of block by block: each steady ride's efficiency, heart rate at a fixed power, aerobic drift and power fade are explained by the hours of each kind of training in the previous 6 weeks, how tired you were going in, your level before that, and the ride's conditions (heat, indoors, intensity, length, climbing).",
+                "Its ranges come from re-running it with your training calendar slid against your rides by whole weeks, which shows how big an effect chance alone produces when form drifts. It is also tested on later 4-week periods it hadn't seen.",
                 "All of this is computed on your phone from your own rides by fixed formulas; nothing is sent anywhere.",
             ),
+            model = r.trainingResponse,
         )
     }
 
