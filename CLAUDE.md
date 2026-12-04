@@ -132,13 +132,13 @@ Key files:
 
 | Command | What |
 |---|---|
-| `./gradlew :core:test` | 162 engine tests (known-truth physiology, FIT edge cases, scale, sync vs fake server, exclusion) |
+| `./gradlew :core:test` | 186 engine tests (known-truth physiology, FIT edge cases, scale, sync vs fake server, exclusion, readiness, plans, power meters) |
 | `./gradlew :app:testDebugUnitTest -ProboDir=<dir>` | 195 app tests (screens, flows, sync worker, storage, re-analysis) |
 | `tools/fake-icu/e2e.sh` | CLI sync end-to-end against a Python fake intervals.icu |
 | `./gradlew :app:assembleDebug` | `app/build/outputs/apk/debug/app-debug.apk` |
 | `./gradlew :cli:installDist` | `cli/build/install/cyclelab/bin/cyclelab` |
 
-Status: core 162 tests, app 195 tests, all passing in isolation. **Timing-sensitive under full-suite load**
+Status: core 186 tests, app 195 tests, all passing in isolation. **Timing-sensitive under full-suite load**
 (re-run alone before treating as real): `DemoFlowTest.freshInstall_demo_trends_rides_detail_back`,
 `ImportFlowTest` (`sendMultiple_*`, `viewFitGz`), `RecreateFlowTest.processDeathRecreation_doesNotReimportLaunchIntent`
 (the UI consumes snackbar messages on display and the tests' collector can miss them).
