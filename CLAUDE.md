@@ -69,13 +69,18 @@ Key files:
   normalised EF on steady rides within ±60 days; ≥20% apart is flagged (owner's choice). Meter identity comes from FIT
   `device_info` (BIKE_POWER, else FITNESS_EQUIPMENT) → `RideSummary.powerMeterId` (ANALYSIS_VERSION 4).
 - `core/.../response/ResponseModel.kt` — training-response model (prototype, `FitnessReport.trainingResponse`,
-  text in `ResponseText`; not yet shown in the app). Per ride, up to four outcomes (steady-ride EF, HR at
+  text in `ResponseText`; shown as the "What the model learned" section of the training response report). Per ride, up to four outcomes (steady-ride EF, HR at
   reference power, decoupling, power fade) are each regressed (Bayesian ridge, `ResponsePrior` for future
   cross-rider pooling) on hours/week of each `TrainingType` over the previous 42 days (τ 21 d), fatigue
   going in, older volume, the outcome's own earlier level (days 43–70) and ride conditions; per-type
   effects are standardised and averaged. Uncertainty = max(8-week block bootstrap, placebo spread from
   shifting the training calendar); evidence also needs a family-wise placebo p and forward-chained
   validation vs the same model without training. `FitnessAnalyzer.responseRides` builds its input.
+- `core/.../report/ResponseReport.kt`, `ResponseReportHtml.kt` — the "training response report": what went
+  with the rider's gains, with block counts, ≈independent blocks, Bonferroni-adjusted p, 95% CIs and caveats
+  measured from their data (breaks, FTP changes, season coverage). Fixed rules, no AI. Renders one
+  self-contained HTML page (no scripts, no network). App: Insights card → `ReportScreen` (WebView) and
+  Share (FileProvider `${applicationId}.reports`, `cache/reports/`). CLI: `--report <file.html>`.
 - `core/.../util/Portable.kt` — `EpochDays` (ISO dates, weekdays) and `Num` (number formatting): use
   these instead of `java.time` / `String.format` in new engine code.
 - `core/.../sync/SyncEngine.kt`, `IntervalsIcuClient.kt` — two-phase sync (recent, then resumable history

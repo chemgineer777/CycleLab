@@ -19,6 +19,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.PedalBike
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SportsScore
 import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -50,6 +51,8 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import dev.cyclelab.app.ui.screens.CoachScreen
 import dev.cyclelab.app.ui.screens.InsightsScreen
+import dev.cyclelab.app.ui.screens.ReportScreen
+import dev.cyclelab.app.ui.screens.TrainingReport
 import dev.cyclelab.app.ui.screens.RideDetailScreen
 import dev.cyclelab.app.ui.screens.RidesScreen
 import dev.cyclelab.app.ui.screens.SettingsScreen
@@ -140,9 +143,20 @@ private fun CycleLabUi(vm: AppViewModel) {
         topBar = {
             Column {
                 TopAppBar(
-                    title = { Text(if (route?.startsWith("ride/") == true) "Ride" else Tab.entries.firstOrNull { it.route == route }?.label ?: "CycleLab") },
+                    title = {
+                        Text(when {
+                            route?.startsWith("ride/") == true -> "Ride"
+                            route == "report" -> "Training response"
+                            else -> Tab.entries.firstOrNull { it.route == route }?.label ?: "CycleLab"
+                        })
+                    },
+                    actions = {
+                        if (route == "report") IconButton(onClick = {
+                            TrainingReport.build(analysis.report)?.let { context.startActivity(TrainingReport.shareIntent(context, it)) }
+                        }) { Icon(Icons.Filled.Share, contentDescription = "Share report") }
+                    },
                     navigationIcon = {
-                        if (route?.startsWith("ride/") == true) IconButton(onClick = { nav.popBackStack() }) {
+                        if (route?.startsWith("ride/") == true || route == "report") IconButton(onClick = { nav.popBackStack() }) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                         }
                     },
@@ -158,7 +172,8 @@ private fun CycleLabUi(vm: AppViewModel) {
                 Tab.entries.forEach { tab ->
                     NavigationBarItem(
                         // A ride's detail page belongs to the Rides tab.
-                        selected = route == tab.route || (tab == Tab.Rides && route?.startsWith("ride/") == true),
+                        selected = route == tab.route || (tab == Tab.Rides && route?.startsWith("ride/") == true) ||
+                            (tab == Tab.Insights && route == "report"),
                         onClick = {
                             nav.navigate(tab.route) {
                                 popUpTo(nav.graph.findStartDestination().id) { saveState = true }
@@ -197,7 +212,16 @@ private fun CycleLabUi(vm: AppViewModel) {
                     onSendToCalendar = vm::sendPlanToCalendar,
                 )
             }
-            composable(Tab.Insights.route) { InsightsScreen(analysis.report) }
+            composable(Tab.Insights.route) {
+                InsightsScreen(
+                    analysis.report,
+                    onOpenReport = { nav.navigate("report") },
+                    onShareReport = {
+                        TrainingReport.build(analysis.report)?.let { context.startActivity(TrainingReport.shareIntent(context, it)) }
+                    },
+                )
+            }
+            composable("report") { ReportScreen(analysis.report) }
             composable(Tab.Settings.route) {
                 SettingsScreen(
                     settings = settings,

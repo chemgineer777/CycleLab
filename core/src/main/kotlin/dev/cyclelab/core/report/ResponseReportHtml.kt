@@ -1,0 +1,274 @@
+package dev.cyclelab.core.report
+
+import dev.cyclelab.core.insights.Evidence
+import dev.cyclelab.core.insights.TrainingBlock
+import dev.cyclelab.core.metrics.SessionType
+import dev.cyclelab.core.util.EpochDays
+import dev.cyclelab.core.util.Num
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.pow
+
+/**
+ * Renders a [ResponseReport] as one self-contained HTML page (inline CSS and SVG, no scripts, no
+ * network), so the same file shows in the app and can be shared, emailed or posted as-is.
+ */
+object ResponseReportHtml {
+
+    fun render(r: ResponseReport, generatedDay: Long): String = buildString {
+        append(HEAD)
+        append("<main>")
+        // ---- Header: the finding first ---------------------------------------------------------
+        append("<header class=band><p class=kicker>Training response report · ${esc(range(r.firstDay, r.lastDay))}</p>")
+        append("<h1>${esc(r.verdict)}</h1>")
+        append("<div class=figs>")
+        fig("Rides", r.rides.toString(), "${r.ridesWithPower} with power")
+        fig("Hours", Num.fixed(r.hours, 0), "over ${Num.fixed(r.months, 1)} months")
+        val ind = r.markers.maxOfOrNull { it.independentBlocks }
+        fig("Independent blocks", ind?.let { "≈$it" } ?: "–", "${r.markers.maxOfOrNull { it.blocks } ?: 0} overlapping 4-week blocks")
+        if (r.eftpStart != null && r.eftpNow != null) {
+            fig("eFTP", "${Num.fixed(r.eftpNow, 0)} W", "${Num.signed(r.eftpNow - r.eftpStart, 0)} W since ${EpochDays.toIso(r.eftpSeries.first().first).substring(0, 7)}")
+        }
+        append("</div>")
+        // ---- Main chart ------------------------------------------------------------------------
+        val eftpMarker = r.markers.firstOrNull { it.name == "eFTP" }
+        if (r.eftpSeries.size >= 2) {
+            append("<figure>")
+            append(eftpChart(r.eftpSeries, eftpMarker?.best, eftpMarker?.worst))
+            append("<figcaption>Estimated FTP over time. ")
+            if (eftpMarker?.best != null) append("<span class=keypos>Shaded blue</span>: your best 4-week block for eFTP. ")
+            if (eftpMarker?.worst != null) append("<span class=keyneg>Shaded orange</span>: your worst.")
+            append("</figcaption></figure>")
+        }
+        append("</header>")
+
+        // ---- Each marker -----------------------------------------------------------------------
+        r.markers.forEach { m -> marker(m) }
+
+        // ---- Trust -----------------------------------------------------------------------------
+        append("<section class=band><h2>How far to trust this</h2><ul class=trust>")
+        r.trust.forEach { t ->
+            append("<li class=${if (t.level == TrustLevel.OK) "ok" else "warn"}><b>${esc(t.title)}.</b> ${esc(t.detail)}</li>")
+        }
+        append("</ul></section>")
+
+        append("<section class=band><h2>How it's worked out</h2><ol class=method>")
+        r.method.forEach { append("<li>${esc(it)}</li>") }
+        append("</ol></section>")
+        append("<footer class=band>Made with CycleLab on ${esc(EpochDays.toIso(generatedDay))}. Computed from the rider's own rides by fixed formulas: no AI, no cloud.</footer>")
+        append("</main></body></html>")
+    }
+
+    private fun StringBuilder.fig(label: String, value: String, note: String) {
+        append("<div class=fig><span class=lab>${esc(label)}</span><span class=val>${esc(value)}</span><span class=note>${esc(note)}</span></div>")
+    }
+
+    private fun StringBuilder.marker(m: MarkerSection) {
+        append("<section class=band><h2>${esc(m.name)}</h2>")
+        append("<p class=sub>${esc(m.description)}. ${m.blocks} overlapping 4-week blocks, about ${m.independentBlocks} independent")
+        m.baselinePct?.let { append("; in a typical block it changed ${esc(Num.signed(it, 1))}%") }
+        append(".</p>")
+        if (m.blocks < 8) {
+            append("<p class=empty>Not enough blocks yet. This needs at least 8, which is about 3 months of rides with this marker.</p></section>")
+            return
+        }
+        if (m.typeEffects.isNotEmpty()) {
+            append("<h3>Return per hour of each kind of training</h3>")
+            append("<p class=sub>Change in ${esc(m.name)} per hour spent on it in a 4-week block, holding the other kinds fixed. The line is the 95% confidence range: if it crosses zero, the data can't tell the effect from nothing.</p>")
+            val scale = max(1.0, m.typeEffects.maxOf { abs(it.perHourPct) + it.ci95 }) * 1.05
+            append("<div class=forest>")
+            m.typeEffects.sortedByDescending { it.perHourPct }.forEach { t ->
+                val lo = pos(t.perHourPct - t.ci95, scale); val hi = pos(t.perHourPct + t.ci95, scale); val c = pos(t.perHourPct, scale)
+                val cls = when { t.evidence == Evidence.UNCLEAR -> "unc"; t.perHourPct >= 0 -> "pos"; else -> "neg" }
+                append("<div class=frow><span class=fl>${esc(t.label)}<small>${esc(Num.fixed(t.hoursPerBlock, 1))} h per block</small></span>")
+                append("<span class=\"ftrack $cls\"><i class=zero></i><i class=ci style=\"left:${pc(lo)};width:${pc(hi - lo)}\"></i><i class=dot style=\"left:${pc(c)}\"></i></span>")
+                append("<span class=fv>${esc(Num.signed(t.perHourPct, 1))}%<small>±${esc(Num.fixed(t.ci95, 1))}</small></span>")
+                append("<span class=\"ev ${t.evidence.name.lowercase()}\">${esc(t.evidence.label)}</span></div>")
+            }
+            append("</div>")
+        }
+        if (m.correlations.isNotEmpty()) {
+            append("<h3>Which training features went with gains</h3>")
+            append("<p class=sub>${m.featuresTested} features tested. p is after correcting for testing them all; it needs to be under 0.05 to count.</p>")
+            append("<div class=scroll><table><thead><tr><th>Feature</th><th>ρ</th><th>p</th><th>Most ⅓</th><th>Least ⅓</th></tr></thead><tbody>")
+            m.correlations.take(8).forEach { c ->
+                append("<tr${if (c.significant) " class=sig" else ""}><td>${esc(c.feature)}${if (c.significant) " <span class=\"ev clear\">Passes</span>" else ""}</td>")
+                append("<td>${esc(Num.signed(c.rho, 2))}</td><td>${esc(pFmt(c.pAdjusted))}</td>")
+                append("<td>${esc(Num.signed(c.topThirdPct, 1))}%</td><td>${esc(Num.signed(c.bottomThirdPct, 1))}%</td></tr>")
+            }
+            append("</tbody></table></div>")
+            append("<p class=sub>ρ is the rank correlation with the change in ${esc(m.name)} (−1 to +1). \"Most ⅓\" and \"Least ⅓\" are the average change in blocks with the most and least of each feature.</p>")
+        }
+        if (m.best != null || m.worst != null) {
+            append("<h3>Best and worst blocks</h3><div class=scroll><table class=blocks><thead><tr><th></th><th>Best</th><th>Worst</th></tr></thead><tbody>")
+            val b = m.best; val w = m.worst
+            row("Dates", b?.let { range(it.startDay, it.endDay) }, w?.let { range(it.startDay, it.endDay) })
+            row("Change after", b?.let { Num.signed(it.responsePct, 1) + "%" }, w?.let { Num.signed(it.responsePct, 1) + "%" })
+            row("Rides", b?.rides?.toString(), w?.rides?.toString())
+            row("Hours", b?.let { Num.fixed(it.hours, 1) }, w?.let { Num.fixed(it.hours, 1) })
+            row("TSS", b?.let { Num.fixed(it.tss, 0) }, w?.let { Num.fixed(it.tss, 0) })
+            row("Fitness at start (CTL)", b?.let { Num.fixed(it.startCtl, 0) }, w?.let { Num.fixed(it.startCtl, 0) })
+            row("Hours Z1–2 / Z3 / Z4 / Z5+", b?.let(::zones), w?.let(::zones))
+            row("Sessions", b?.let(::sessions), w?.let(::sessions))
+            append("</tbody></table></div>")
+        }
+        append("</section>")
+    }
+
+    private fun StringBuilder.row(label: String, a: String?, b: String?) {
+        append("<tr><th>${esc(label)}</th><td>${esc(a ?: "–")}</td><td>${esc(b ?: "–")}</td></tr>")
+    }
+
+    private fun zones(b: TrainingBlock): String {
+        val z = b.powerZoneHours
+        fun s(from: Int, to: Int) = (from..to).sumOf { z.getOrElse(it) { 0.0 } }
+        return listOf(s(0, 1), s(2, 2), s(3, 3), s(4, 6)).joinToString(" / ") { Num.fixed(it, 1) }
+    }
+
+    private fun sessions(b: TrainingBlock): String =
+        b.sessionCounts.entries.sortedByDescending { it.value }.joinToString(", ") { (t, n) -> "$n× ${label(t)}" }
+
+    private fun label(t: SessionType) = t.label.lowercase()
+
+    private fun pFmt(p: Double): String = when {
+        p >= 0.995 -> "1"
+        p < 0.001 -> "<0.001"
+        p < 0.01 -> Num.fixed(p, 3)
+        else -> Num.fixed(p, 2)
+    }
+
+    /** 0..1 position of [v] on a symmetric axis −scale..+scale. */
+    private fun pos(v: Double, scale: Double) = ((v / scale + 1) / 2).coerceIn(0.0, 1.0)
+    private fun pc(f: Double) = Num.fixed(f * 100, 2) + "%"
+
+    private val MON = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+    private fun monthYear(day: Long): String { val iso = EpochDays.toIso(day); return MON[iso.substring(5, 7).toInt() - 1] + " " + iso.substring(0, 4) }
+    private fun dayMonthYear(day: Long): String = EpochDays.dayMonth(day) + " " + EpochDays.toIso(day).substring(0, 4)
+    private fun range(a: Long, b: Long) = "${dayMonthYear(a)} – ${dayMonthYear(b)}"
+
+    private fun eftpChart(pts: List<Pair<Long, Double>>, best: TrainingBlock?, worst: TrainingBlock?): String {
+        val w = 720.0; val h = 260.0; val l = 44.0; val rgt = 12.0; val t = 12.0; val b = 28.0
+        val x0 = pts.first().first; val x1 = max(pts.last().first, x0 + 1)
+        val vals = pts.map { it.second }
+        val step = niceStep((vals.max() - vals.min()).coerceAtLeast(20.0) / 4)
+        val lo = kotlin.math.floor(vals.min() / step) * step; val hi = kotlin.math.ceil(vals.max() / step) * step
+        fun x(d: Long) = l + (d - x0).toDouble() / (x1 - x0) * (w - l - rgt)
+        fun y(v: Double) = t + (1 - (v - lo) / (hi - lo).coerceAtLeast(1.0)) * (h - t - b)
+        val sb = StringBuilder("<svg viewBox=\"0 0 ${w.toInt()} ${h.toInt()}\" role=img aria-label=\"eFTP over time\">")
+        fun band(bl: TrainingBlock?, cls: String) {
+            if (bl == null) return
+            val a = x(bl.startDay.coerceIn(x0, x1)); val e = x(bl.endDay.coerceIn(x0, x1))
+            sb.append("<rect class=$cls x=\"${Num.fixed(a, 1)}\" y=\"$t\" width=\"${Num.fixed(max(2.0, e - a), 1)}\" height=\"${Num.fixed(h - t - b, 1)}\"/>")
+        }
+        band(best, "bpos"); band(worst, "bneg")
+        var v = lo
+        while (v <= hi + 1e-9) {
+            sb.append("<line class=grid x1=\"$l\" x2=\"${w - rgt}\" y1=\"${Num.fixed(y(v), 1)}\" y2=\"${Num.fixed(y(v), 1)}\"/>")
+            sb.append("<text class=tick x=\"${l - 6}\" y=\"${Num.fixed(y(v) + 4, 1)}\" text-anchor=end>${Num.fixed(v, 0)}</text>")
+            v += step
+        }
+        // Calendar-aligned ticks: every 1/2/3/6 months so labels don't crowd.
+        val spanMonths = ((x1 - x0) / 30.44).toInt().coerceAtLeast(1)
+        val every = listOf(1, 2, 3, 6, 12).first { spanMonths / it <= 6 }
+        var d = x0
+        var lastMonth = ""
+        while (d <= x1) {
+            val iso = EpochDays.toIso(d)
+            val key = iso.substring(0, 7)
+            if (iso.endsWith("-01") && key != lastMonth && (iso.substring(5, 7).toInt() - 1) % every == 0) {
+                lastMonth = key
+                sb.append("<text class=tick x=\"${Num.fixed(x(d), 1)}\" y=\"${h - 8}\" text-anchor=middle>${esc(monthYear(d))}</text>")
+            }
+            d++
+        }
+        // Break the line across gaps of more than 28 days.
+        val path = StringBuilder()
+        pts.forEachIndexed { i, (dd, vv) ->
+            val move = i == 0 || dd - pts[i - 1].first > 28
+            path.append(if (move) "M" else "L").append(Num.fixed(x(dd), 1)).append(',').append(Num.fixed(y(vv), 1))
+        }
+        sb.append("<path class=line d=\"$path\"/>")
+        val (ld, lv) = pts.last()
+        sb.append("<circle class=end cx=\"${Num.fixed(x(ld), 1)}\" cy=\"${Num.fixed(y(lv), 1)}\" r=4 />")
+        sb.append("<text class=lbl x=\"${Num.fixed(x(ld) - 8, 1)}\" y=\"${Num.fixed(y(lv) - 10, 1)}\" text-anchor=end>${Num.fixed(lv, 0)} W</text>")
+        sb.append("</svg>")
+        return sb.toString()
+    }
+
+    private fun niceStep(raw: Double): Double {
+        val mag = 10.0.pow(kotlin.math.floor(kotlin.math.log10(raw)))
+        return listOf(1.0, 2.0, 5.0, 10.0).map { it * mag }.first { it >= raw }
+    }
+
+    fun esc(s: String): String = buildString(s.length) {
+        s.forEach { c ->
+            when (c) {
+                '&' -> append("&amp;"); '<' -> append("&lt;"); '>' -> append("&gt;")
+                '"' -> append("&quot;"); '\'' -> append("&#39;"); else -> append(c)
+            }
+        }
+    }
+
+    private const val HEAD = """<!doctype html><html lang=en><head><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1">
+<title>Training response report</title>
+<style>
+:root{color-scheme:light dark;--bg:#fff;--ink:#14212b;--mut:#5a6873;--rule:#dfe4e8;--soft:#f3f6f8;--pos:#1f6fb4;--neg:#c75b12;--posb:rgba(31,111,180,.13);--negb:rgba(199,91,18,.13)}
+@media(prefers-color-scheme:dark){:root{--bg:#10171c;--ink:#e8eef2;--mut:#9aa8b2;--rule:#2a353d;--soft:#18222a;--pos:#6fb1ec;--neg:#f0954f;--posb:rgba(111,177,236,.16);--negb:rgba(240,149,79,.16)}}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow-x:clip}
+main{max-width:920px;margin:0 auto}
+.band{padding:28px max(4vw,16px)}
+section.band{border-top:1px solid var(--rule)}
+.kicker{margin:0 0 8px;color:var(--mut);font-size:14px}
+h1{font-size:clamp(24px,4.2vw,34px);line-height:1.15;letter-spacing:-.015em;margin:0 0 20px;font-weight:700}
+h2{font-size:24px;margin:0 0 4px;letter-spacing:-.01em}
+h3{font-size:17px;margin:22px 0 4px}
+.sub{color:var(--mut);font-size:14px;margin:0 0 10px}
+.empty{color:var(--mut)}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(9.5em,1fr));gap:12px;margin-bottom:18px}
+.fig{display:flex;flex-direction:column;padding:10px 12px;background:var(--soft);border-radius:8px}
+.fig .lab{font-size:13px;color:var(--mut)}
+.fig .val{font-size:26px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
+.fig .note{font-size:13px;color:var(--mut)}
+figure{margin:0}
+svg{width:100%;height:auto;display:block}
+svg text{font-size:12px;fill:var(--mut)}
+svg .lbl{fill:var(--ink);font-weight:700;font-size:13px}
+.grid{stroke:var(--rule);stroke-width:1}
+.line{fill:none;stroke:var(--ink);stroke-width:2.2;stroke-linejoin:round}
+.end{fill:var(--ink)}
+.bpos{fill:var(--posb)}.bneg{fill:var(--negb)}
+figcaption{font-size:13px;color:var(--mut);margin-top:6px}
+.keypos{color:var(--pos);font-weight:600}.keyneg{color:var(--neg);font-weight:600}
+.forest{display:flex;flex-direction:column;gap:10px;margin-top:8px}
+.frow{display:grid;grid-template-columns:minmax(0,11em) minmax(0,1fr) 5.2em 5.6em;gap:10px;align-items:center}
+.fl{font-size:15px;line-height:1.25}.fl small,.fv small{display:block;font-size:13px;color:var(--mut)}
+.fv{font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap;font-weight:600}
+.ftrack{position:relative;height:26px}
+.ftrack i{position:absolute;display:block}
+.ftrack .zero{left:50%;top:0;bottom:0;width:1px;background:var(--mut)}
+.ftrack .ci{top:11px;height:4px;border-radius:2px;background:currentColor;opacity:.45}
+.ftrack .dot{top:6px;width:14px;height:14px;margin-left:-7px;border-radius:50%;background:currentColor}
+.ftrack.pos{color:var(--pos)}.ftrack.neg{color:var(--neg)}.ftrack.unc{color:var(--mut)}
+.ev{display:inline-block;font-size:13px;padding:1px 8px;border-radius:10px;border:1px solid var(--rule);color:var(--mut);text-align:center;white-space:nowrap}
+.ev.clear{border-color:var(--pos);color:var(--pos);font-weight:600}
+.ev.possible{border-color:var(--pos);color:var(--pos)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14px;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--rule);vertical-align:top}
+thead th{color:var(--mut);font-weight:600;font-size:13px}
+tbody th{font-weight:500;color:var(--mut)}
+td:not(:first-child){white-space:nowrap}
+table.blocks td{white-space:normal}
+tr.sig td{font-weight:600}
+.trust{padding-left:0;list-style:none;margin:0}
+.trust li{padding:10px 0 10px 18px;border-bottom:1px solid var(--rule);position:relative}
+.trust li::before{content:"";position:absolute;left:0;top:18px;width:8px;height:8px;border-radius:50%}
+.trust li.ok::before{background:var(--pos)}.trust li.warn::before{background:var(--neg)}
+.method{padding-left:20px;color:var(--mut);font-size:15px}
+.method li{margin-bottom:6px}
+footer{color:var(--mut);font-size:13px;border-top:1px solid var(--rule)}
+@media(max-width:600px){.frow{grid-template-columns:minmax(0,1fr) 4.8em 5.2em;row-gap:2px}.ftrack{grid-column:1/-1;grid-row:2}table{font-size:13px}th,td{padding:6px 4px}}
+</style></head><body>"""
+}
