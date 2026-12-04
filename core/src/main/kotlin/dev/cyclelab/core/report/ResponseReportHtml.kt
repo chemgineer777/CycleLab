@@ -118,72 +118,82 @@ object ResponseReportHtml {
         append("</section>")
     }
 
-    /** The ride-by-ride training-response model: one combined score from four ride measures. */
+    /**
+     * The ride-by-ride training-response model: one combined score from four ride measures.
+     * Brief unless it found something: a finding gets the chart and per-measure table; "nothing
+     * stands out" is one sentence, with the numbers folded away for anyone who wants them.
+     */
     private fun StringBuilder.model(m: ResponseModelReport?) {
         append("<section class=band id=model><h2>What the model learned</h2>")
-        append("<p class=sub>Ride by ride: which training in the previous 6 weeks came before better rides, judged by higher efficiency, lower heart rate at the same power, less drift and less power fade, after allowing for heat, indoor riding, intensity, ride length, climbing and how tired you were.</p>")
         if (m == null) {
-            append("<p class=empty>Not enough history yet. This needs about 5 months and 60 or more rides with power and heart rate.</p></section>")
+            append("<p class=empty>Not enough history yet: it needs about 5 months and 60 or more rides with power and heart rate.</p></section>")
             return
         }
+        val found = m.responses.filter { it.evidence != Evidence.UNCLEAR }
+        if (found.isEmpty()) {
+            append("<p>Nothing stands out yet. Across ${m.rides} rides, no kind of training came before better rides (efficiency, heart rate at the same power, drift) by more than chance would give. For one rider this usually takes 2 to 3 years of varied training.</p>")
+            append("<details><summary class=sub>Show the numbers</summary>")
+            modelNumbers(m, m.responses)
+            append("</details></section>")
+            return
+        }
+        append("<p class=sub>Ride by ride: which training in the previous 6 weeks came before better rides, judged by higher efficiency, lower heart rate at the same power, less drift and less power fade, after allowing for heat, indoor riding, intensity, ride length, climbing and how tired you were.</p>")
+        modelNumbers(m, found)
+        val rest = m.responses - found.toSet()
+        if (rest.isNotEmpty()) append("<p class=sub>No clear effect yet from: ${esc(rest.joinToString { it.type.label.lowercase() })}.</p>")
+        m.notes.filter { "not proof" !in it }.forEach { append("<p class=sub>${esc(it)}</p>") }
+        append("</section>")
+    }
+
+    private fun StringBuilder.modelNumbers(m: ResponseModelReport, rows: List<dev.cyclelab.core.response.TypeResponse>) {
         append("<div class=figs>")
         fig("Rides used", m.rides.toString(), m.outcomeRides.entries.joinToString(" · ") { "${it.value} ${shortOutcome(it.key)}" })
         m.validation?.let { v ->
             fig("Tested on unseen weeks", "${v.folds}", "4-week periods; training mix ${if (v.skill > 0) "improved" else "did not improve"} predictions by ${Num.signed(v.skill * 100, 1)}%")
         }
-        m.scoreChange12w?.let { fig("Last 12 weeks", Num.signed(it, 2), "change in score (SDs)") }
         append("</div>")
-        if (m.responses.isNotEmpty()) {
-            append("<h3>Effect of an extra hour a week</h3>")
-            append("<p class=sub>Change in your combined ride score per extra hour a week of each kind of training, kept up for about 6 weeks. The score is in standard deviations of your ride-to-ride variation, so +0.2 is a small but real lift. The line is the 95% range; if it crosses zero the data can't tell the effect from chance.</p>")
-            val scale = maxOf(0.2, m.responses.maxOf { abs(it.scorePerHourWeek) + 1.96 * it.scoreStdErr }) * 1.05
-            append("<div class=forest>")
-            m.responses.forEach { t ->
-                val ci = 1.96 * t.scoreStdErr
-                val lo = pos(t.scorePerHourWeek - ci, scale); val hi = pos(t.scorePerHourWeek + ci, scale); val c = pos(t.scorePerHourWeek, scale)
-                val cls = when { t.evidence == Evidence.UNCLEAR -> "unc"; t.scorePerHourWeek >= 0 -> "pos"; else -> "neg" }
-                append("<div class=frow><span class=fl>${esc(t.type.label)}<small>${esc(Num.fixed(t.meanHoursPerWeek, 1))} h/week now</small></span>")
-                append("<span class=\"ftrack $cls\"><i class=zero></i><i class=ci style=\"left:${pc(lo)};width:${pc(hi - lo)}\"></i><i class=dot style=\"left:${pc(c)}\"></i></span>")
-                append("<span class=fv>${esc(Num.signed(t.scorePerHourWeek, 2))}<small>±${esc(Num.fixed(ci, 2))}</small></span>")
-                append("<span class=\"ev ${t.evidence.name.lowercase()}\">${esc(t.evidence.label)}</span></div>")
-            }
-            append("</div>")
+        if (rows.isEmpty()) return
+        append("<h3>Effect of an extra hour a week</h3>")
+        append("<p class=sub>Change in your combined ride score per extra hour a week, kept up for about 6 weeks, in standard deviations of your ride-to-ride variation (+0.2 is a small but real lift). The line is the 95% range.</p>")
+        val scale = maxOf(0.2, rows.maxOf { abs(it.scorePerHourWeek) + 1.96 * it.scoreStdErr }) * 1.05
+        append("<div class=forest>")
+        rows.forEach { t ->
+            val ci = 1.96 * t.scoreStdErr
+            val lo = pos(t.scorePerHourWeek - ci, scale); val hi = pos(t.scorePerHourWeek + ci, scale); val c = pos(t.scorePerHourWeek, scale)
+            val cls = when { t.evidence == Evidence.UNCLEAR -> "unc"; t.scorePerHourWeek >= 0 -> "pos"; else -> "neg" }
+            append("<div class=frow><span class=fl>${esc(t.type.label)}<small>${esc(Num.fixed(t.meanHoursPerWeek, 1))} h/week now</small></span>")
+            append("<span class=\"ftrack $cls\"><i class=zero></i><i class=ci style=\"left:${pc(lo)};width:${pc(hi - lo)}\"></i><i class=dot style=\"left:${pc(c)}\"></i></span>")
+            append("<span class=fv>${esc(Num.signed(t.scorePerHourWeek, 2))}<small>±${esc(Num.fixed(ci, 2))}</small></span>")
+            append("<span class=\"ev ${t.evidence.name.lowercase()}\">${esc(t.evidence.label)}</span></div>")
+        }
+        append("</div>")
 
-            val outs = m.outcomeRides.keys.toList()
-            append("<h3>The same effects in each measure</h3>")
-            append("<p class=sub>Per extra hour a week. Better is up for efficiency and down for heart rate, drift and fade.</p>")
-            append("<div class=scroll><table><thead><tr><th>Training</th>")
-            outs.forEach { append("<th>${esc(shortOutcome(it).replaceFirstChar { c -> c.uppercase() })}</th>") }
-            append("</tr></thead><tbody>")
-            m.responses.forEach { t ->
-                append("<tr><td>${esc(t.type.label)}</td>")
-                outs.forEach { o ->
-                    val v = t.perOutcome[o]
-                    val text = when {
-                        v == null -> "–"
-                        o == Outcome.EFFICIENCY -> t.efficiencyPctPerHourWeek?.let { Num.signed(it, 1) + "%" } ?: Num.signed(v, 3)
-                        o == Outcome.HR_AT_POWER -> Num.signed(v, 1) + " bpm"
-                        o == Outcome.DECOUPLING -> Num.signed(v, 1) + " pts"
-                        else -> Num.signed(v, 1) + " W/h"
-                    }
-                    append("<td>${esc(text)}</td>")
+        val outs = m.outcomeRides.keys.toList()
+        append("<h3>In each measure</h3>")
+        append("<p class=sub>Per extra hour a week. Better is up for efficiency and down for heart rate, drift and fade.</p>")
+        append("<div class=scroll><table><thead><tr><th>Training</th>")
+        outs.forEach { append("<th>${esc(shortOutcome(it).replaceFirstChar { c -> c.uppercase() })}</th>") }
+        append("</tr></thead><tbody>")
+        rows.forEach { t ->
+            append("<tr><td>${esc(t.type.label)}</td>")
+            outs.forEach { o ->
+                val v = t.perOutcome[o]
+                val text = when {
+                    v == null -> "–"
+                    o == Outcome.EFFICIENCY -> t.efficiencyPctPerHourWeek?.let { Num.signed(it, 1) + "%" } ?: Num.signed(v, 3)
+                    o == Outcome.HR_AT_POWER -> Num.signed(v, 1) + " bpm"
+                    o == Outcome.DECOUPLING -> Num.signed(v, 1) + " pts"
+                    else -> Num.signed(v, 1) + " W/h"
                 }
-                append("</tr>")
+                append("<td>${esc(text)}</td>")
             }
-            append("</tbody></table></div>")
-
-            val credit = m.responses.filter { abs(it.contribution12w) >= 0.02 }.sortedByDescending { abs(it.contribution12w) }
-            if (m.scoreChange12w != null && credit.isNotEmpty()) {
-                append("<p class=sub>Over the last 12 weeks the model credits: ${esc(credit.joinToString("; ") { "${it.type.label.lowercase()} ${Num.signed(it.contribution12w, 2)}" })}.</p>")
-            }
+            append("</tr>")
         }
-        m.fatiguePer100Tss?.let { append("<p class=sub>Fatigue going in: ${esc(Num.signed(it, 2))} per extra 100 TSS in the previous week.</p>") }
-        if (m.notes.isNotEmpty()) {
-            append("<ul class=trust>")
-            m.notes.forEach { append("<li class=warn>${esc(it)}</li>") }
-            append("</ul>")
+        append("</tbody></table></div>")
+        val credit = rows.filter { abs(it.contribution12w) >= 0.02 }.sortedByDescending { abs(it.contribution12w) }
+        if (m.scoreChange12w != null && credit.isNotEmpty()) {
+            append("<p class=sub>Over the last 12 weeks the model credits: ${esc(credit.joinToString("; ") { "${it.type.label.lowercase()} ${Num.signed(it.contribution12w, 2)}" })}.</p>")
         }
-        append("</section>")
     }
 
     private fun shortOutcome(o: Outcome) = when (o) {
