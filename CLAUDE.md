@@ -117,6 +117,21 @@ Key files:
   sign ≥ 85%, family placebo p ≤ 0.25; 18% of drifting / 42% of train-by-feel null seasons show one) is
   shown, labelled, in the report, coach note and coach card, never acted on: use `Evidence.graded`
   (clear/possible) for anything that claims or acts.
+- Measures (v0.3.8): `Outcome.POWER_AT_HR` — power at one reference HR for all history (`fitness/PowerAtHr.kt`:
+  band centre where most rides have ≥300 s within ±7 bpm, rider-wide W/bpm slope; per-ride `RideSummary.hrPower`
+  (`HrPowerProfile`: seconds + mean W per 2-bpm HR bin, 60 s smoothed, after 10 min; ~0.3 KB/ride), ANALYSIS_VERSION 6). `Outcome.SPEED_PER_HR` (km/h per 100 bpm
+  on outdoor rides without power) is charted but NOT in `ResponseModel.DEFAULT_MEASURES`: on the owner's data it
+  carried no signal (skill −0.1%) and diluted the model (+9.8% → +7.9%). `ResponseRide.setup` (power meter id, or
+  sub-sport without power) gets its own baseline in every measure (fixed effect, ≥10 rides; also taken out of the
+  "earlier level"), reported as `ResponseModelReport.setupOffsets` — owner's choice: never drop a meter, the
+  difference may be bike fit. `ResponseSim.withSecondBike` tests it.
+- Looser tests (`ResponseModel.analyze(strict = false)`, `FitnessAnalyzer.analyze(strictTests = false)`, CLI
+  `--tests loose`): bootstrap-only ranges, no placebo / family-wise p / unseen-week gate, 90% = possible,
+  95% = clear; report blocks at unadjusted p. Comparison only (owner's request): it grades 72–75% of null riders.
+- `core/.../report/ReportFindings.kt` — the report's plain-language layout (owner's choice 2026-12-06, after an
+  uploaded "Training zones vs performance" report): lede, tiles, numbered findings (`ReportFindings`), training by
+  zone per 4-week block, each measure over time with a 28-day rolling median, setup-adjusted (`ReportTrends`),
+  then model, block check, limits, method fold.
 - `core/.../report/ResponseReport.kt`, `ResponseReportHtml.kt` — the "training response report": what went
   with the rider's gains, with block counts, ≈independent blocks, Bonferroni-adjusted p, 95% CIs and caveats
   measured from their data (breaks, FTP changes, season coverage). Fixed rules, no AI. Renders one
@@ -242,7 +257,7 @@ app** (an uninstall would delete their on-phone rides). v0.1.0 was signed with a
 key (`0128a4c5…3a7ff0`) that no longer exists, so moving to v0.2.0 needed one uninstall + re-sync.
 
 **Releasing an APK:** bump `versionCode` and `versionName` in `app/build.gradle.kts` for every APK you hand
-over (now `versionCode = 13`, `versionName = "0.3.7"`), build it signed with the owner's key (above), and
+over (now `versionCode = 14`, `versionName = "0.3.8"`), build it signed with the owner's key (above), and
 copy it to the project's `releases/` folder as `cyclelab-v<versionName>-debug.apk`. Cloud builds need
 network access to `dl.google.com`; check with `curl -sI https://dl.google.com` before starting.
 

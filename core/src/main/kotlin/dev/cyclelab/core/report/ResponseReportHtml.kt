@@ -21,48 +21,172 @@ object ResponseReportHtml {
     fun render(r: ResponseReport, generatedDay: Long): String = buildString {
         append(HEAD)
         append("<main>")
-        // ---- Header: the finding first ---------------------------------------------------------
-        append("<header class=band><p class=kicker>Training response report · ${esc(range(r.firstDay, r.lastDay))}</p>")
-        append("<h1>${esc(r.verdict)}</h1>")
+        // ---- Header: title, the answer in a sentence, headline numbers ----------------------------
+        append("<header class=band><p class=kicker>Training response report · ${esc(range(r.firstDay, r.lastDay))}")
+        if (!r.strict) append(" · <span class=loose>Looser tests</span>")
+        append("</p><h1>What your training did for you</h1>")
+        append("<p class=lede>${esc(r.lede)}</p>")
         append("<div class=figs>")
-        fig("Rides", r.rides.toString(), "${r.ridesWithPower} with power")
         fig("Hours", Num.fixed(r.hours, 0), "over ${Num.fixed(r.months, 1)} months")
+        fig("Rides", r.rides.toString(), "${r.ridesWithPower} with power")
+        fig("Hours with power", Num.fixed(r.powerShare * 100, 0) + "%", "the rest count from heart rate")
         val ind = r.markers.maxOfOrNull { it.independentBlocks }
-        fig("Independent blocks", ind?.let { "≈$it" } ?: "–", "${r.markers.maxOfOrNull { it.blocks } ?: 0} overlapping 4-week blocks")
-        if (r.eftpStart != null && r.eftpNow != null) {
-            fig("eFTP", "${Num.fixed(r.eftpNow, 0)} W", "${Num.signed(r.eftpNow - r.eftpStart, 0)} W since ${EpochDays.toIso(r.eftpSeries.first().first).substring(0, 7)}")
-        }
-        append("</div>")
-        // ---- Main chart ------------------------------------------------------------------------
-        val eftpMarker = r.markers.firstOrNull { it.name == "eFTP" }
-        if (r.eftpSeries.size >= 2) {
-            append("<figure>")
-            append(eftpChart(r.eftpSeries, eftpMarker?.best, eftpMarker?.worst))
-            append("<figcaption>Estimated FTP over time. ")
-            if (eftpMarker?.best != null) append("<span class=keypos>Shaded blue</span>: your best 4-week block for eFTP. ")
-            if (eftpMarker?.worst != null) append("<span class=keyneg>Shaded orange</span>: your worst.")
-            append("</figcaption></figure>")
-        }
-        append("</header>")
+        fig("Independent blocks", ind?.let { "≈$it" } ?: "–", "4-week blocks that don't overlap")
+        append("</div></header>")
 
-        // ---- Each marker -----------------------------------------------------------------------
-        r.markers.forEach { m -> marker(m) }
+        // ---- What the data says --------------------------------------------------------------------
+        if (r.findings.isNotEmpty()) {
+            append("<section class=band id=findings><h2>What the data says</h2>")
+            if (!r.strict) append("<p class=warnbox>These use looser tests, like a typical correlation report: ranges from resampling alone, no check against a shifted training calendar and no correction for testing many things at once. Compare with the standard report; anything here but not there is more likely chance.</p>")
+            r.findings.forEachIndexed { i, f ->
+                append("<div class=finding><h3>${i + 1}. ${esc(f.title)}</h3><p>${esc(f.body)}</p></div>")
+            }
+            append("</section>")
+        }
+
+        // ---- Training by zone ----------------------------------------------------------------------
+        if (r.zoneBlocks.size >= 2) {
+            append("<section class=band id=zones><h2>How your riding was split across zones</h2>")
+            append("<p class=sub>Hours per 4-week block in each power zone (% of the FTP in use on the day). Grey is riding without power, which counts toward load but not toward a zone.</p>")
+            append(zoneLegend())
+            append(zoneChart(r.zoneBlocks))
+            append("</section>")
+        }
+
+        // ---- Measures over time --------------------------------------------------------------------
+        if (r.trends.isNotEmpty()) {
+            append("<section class=band id=measures><h2>Your fitness measures over time</h2>")
+            append("<p class=sub>Dots are single rides; the line is the median of the previous 28 days. Gaps are spells with no ride that measures it.</p><div class=multiples>")
+            r.trends.forEach { t ->
+                append("<figure><h3>${esc(t.title)} <small>(${esc(t.unit)}${if (t.higherIsBetter) ", higher is better" else ", lower is better"})</small></h3>")
+                append(trendChart(t))
+                if (t.note.isNotEmpty()) append("<figcaption>${esc(t.note)}</figcaption>")
+                append("</figure>")
+            }
+            append("</div></section>")
+        }
+
+        // ---- The model, then the block-by-block check ------------------------------------------
         model(r.model, r.recentModel)
+        if (r.markers.isNotEmpty()) {
+            append("<section class=band><h2>Check with 4-week blocks</h2><p class=sub>A second, simpler method: each 4-week block's training against how each marker changed a week after it.</p></section>")
+            r.markers.forEach { m -> marker(m) }
+        }
 
         r.recovery?.let { recovery(it) }
 
-        // ---- Trust -----------------------------------------------------------------------------
-        append("<section class=band><h2>How far to trust this</h2><ul class=trust>")
+        // ---- Limits --------------------------------------------------------------------------------
+        append("<section class=band><h2>Correlation, causation and data limits</h2><ul class=trust>")
         r.trust.forEach { t ->
             append("<li class=${if (t.level == TrustLevel.OK) "ok" else "warn"}><b>${esc(t.title)}.</b> ${esc(t.detail)}</li>")
         }
         append("</ul></section>")
 
-        append("<section class=band><details><summary>How it's worked out</summary><ol class=method>")
+        append("<section class=band><details><summary>Method details</summary><ol class=method>")
         r.method.forEach { append("<li>${esc(it)}</li>") }
+        if (!r.strict) append("<li>${esc(LOOSE_METHOD)}</li>")
         append("</ol></details></section>")
         append("<footer class=band>Made with CycleLab on ${esc(EpochDays.toIso(generatedDay))}. Computed from the rider's own rides by fixed formulas: no AI, no cloud.</footer>")
         append("</main></body></html>")
+    }
+
+    private const val LOOSE_METHOD = "Looser tests (this version): a kind of training is graded \"possible\" when its 90% bootstrap range clears zero and \"clear\" at 95%, with no shifted-calendar check, no correction for testing several kinds at once and no requirement to predict unseen weeks; block correlations count at p < 0.05 before correction; eFTP and 5-min power are allowed to judge training. In 100 simulated riders whose training made no difference, these rules grade something far more often than the standard ones."
+
+    /** Zone colours: sequential, light to dark with intensity; grey for no power. */
+    private val ZONE_COLORS = listOf("#9cc7ef", "#5ea3e0", "#2a7fcf", "#1b5fa6", "#123f73")
+    private const val NO_POWER_COLOR = "#a9b3ba"
+
+    private fun zoneLegend(): String = buildString {
+        append("<div class=legend>")
+        ZoneBlock.ZONES.forEachIndexed { i, z -> append("<span><i style=\"background:${ZONE_COLORS[i]}\"></i>${esc(z)}</span>") }
+        append("<span><i style=\"background:$NO_POWER_COLOR\"></i>No power</span></div>")
+    }
+
+    private fun zoneChart(blocks: List<ZoneBlock>): String {
+        val w = 720.0; val h = 240.0; val l = 40.0; val rgt = 8.0; val t = 10.0; val b = 26.0
+        val totals = blocks.map { it.hours.sum() + it.noPowerHours }
+        val step = niceStep(totals.max().coerceAtLeast(4.0) / 4)
+        val top = kotlin.math.ceil(totals.max() / step) * step
+        val bw = (w - l - rgt) / blocks.size
+        fun y(v: Double) = t + (1 - v / top) * (h - t - b)
+        val sb = StringBuilder("<svg viewBox=\"0 0 ${w.toInt()} ${h.toInt()}\" role=img aria-label=\"Hours per 4-week block by power zone\">")
+        var v = 0.0
+        while (v <= top + 1e-9) {
+            sb.append("<line class=grid x1=\"$l\" x2=\"${w - rgt}\" y1=\"${Num.fixed(y(v), 1)}\" y2=\"${Num.fixed(y(v), 1)}\"/>")
+            sb.append("<text class=tick x=\"${l - 6}\" y=\"${Num.fixed(y(v) + 4, 1)}\" text-anchor=end>${Num.fixed(v, 0)} h</text>")
+            v += step
+        }
+        blocks.forEachIndexed { i, bl ->
+            val x = l + i * bw + bw * 0.08
+            var acc = 0.0
+            val parts = bl.hours.mapIndexed { z, hz -> ZONE_COLORS[z] to hz } + (NO_POWER_COLOR to bl.noPowerHours)
+            parts.forEach { (c, hz) ->
+                if (hz <= 0) return@forEach
+                val y1 = y(acc + hz); val y0 = y(acc)
+                sb.append("<rect x=\"${Num.fixed(x, 1)}\" y=\"${Num.fixed(y1, 1)}\" width=\"${Num.fixed(bw * 0.84, 1)}\" height=\"${Num.fixed(maxOf(0.0, y0 - y1), 1)}\" fill=\"$c\"><title>${esc(dayMonthYear(bl.startDay))}: ${Num.fixed(hz, 1)} h</title></rect>")
+                acc += hz
+            }
+        }
+        // One label per calendar year, at its first block (skipped when it would crowd the previous one).
+        var lastYear = ""
+        var lastX = -1e9
+        blocks.forEachIndexed { i, bl ->
+            val yr = EpochDays.toIso(bl.startDay).substring(0, 4)
+            if (yr != lastYear) {
+                lastYear = yr
+                val xx = l + i * bw
+                if (xx - lastX >= 40) { sb.append("<text class=tick x=\"${Num.fixed(xx, 1)}\" y=\"${h - 8}\">$yr</text>"); lastX = xx }
+            }
+        }
+        sb.append("</svg>")
+        return sb.toString()
+    }
+
+    private fun trendChart(tr: MeasureTrend): String {
+        val w = 360.0; val h = 190.0; val l = 40.0; val rgt = 8.0; val t = 8.0; val b = 24.0
+        val all = tr.points + tr.rolling
+        if (all.isEmpty()) return ""
+        val x0 = all.minOf { it.first }; val x1 = maxOf(all.maxOf { it.first }, x0 + 1)
+        // Scale to the rolling line plus most of the dots (outliers are clipped at the edges).
+        val sorted = tr.points.map { it.second }.sorted()
+        val loP = if (sorted.size >= 20) sorted[sorted.size * 2 / 100] else sorted.minOrNull()
+        val hiP = if (sorted.size >= 20) sorted[sorted.size * 98 / 100] else sorted.maxOrNull()
+        val vals = tr.rolling.map { it.second } + listOfNotNull(loP, hiP)
+        val span = (vals.max() - vals.min()).coerceAtLeast(abs(vals.max()) * 0.02 + 1e-6)
+        val step = niceStep(span / 4)
+        val lo = kotlin.math.floor(vals.min() / step) * step; val hi = kotlin.math.ceil(vals.max() / step) * step
+        fun x(d: Long) = l + (d - x0).toDouble() / (x1 - x0) * (w - l - rgt)
+        fun y(v: Double) = t + (1 - ((v - lo) / (hi - lo).coerceAtLeast(1e-9)).coerceIn(0.0, 1.0)) * (h - t - b)
+        val dec = if (step < 0.1) 2 else if (step < 1) 1 else 0
+        val sb = StringBuilder("<svg viewBox=\"0 0 ${w.toInt()} ${h.toInt()}\" role=img aria-label=\"${esc(tr.title)} over time\">")
+        var v = lo
+        while (v <= hi + 1e-9) {
+            sb.append("<line class=grid x1=\"$l\" x2=\"${w - rgt}\" y1=\"${Num.fixed(y(v), 1)}\" y2=\"${Num.fixed(y(v), 1)}\"/>")
+            sb.append("<text class=tick x=\"${l - 5}\" y=\"${Num.fixed(y(v) + 4, 1)}\" text-anchor=end>${Num.fixed(v, dec)}</text>")
+            v += step
+        }
+        var lastYear = ""
+        var lastX = -1e9
+        var d = x0
+        while (d <= x1) {
+            val iso = EpochDays.toIso(d)
+            if (iso.endsWith("-01-01") || d == x0) {
+                val yr = iso.substring(0, 4)
+                if (yr != lastYear && x(d) - lastX >= 34) {
+                    lastYear = yr; lastX = x(d)
+                    sb.append("<text class=tick x=\"${Num.fixed(x(d), 1)}\" y=\"${h - 6}\">$yr</text>")
+                }
+            }
+            d++
+        }
+        tr.points.forEach { (dd, vv) -> sb.append("<circle class=pt cx=\"${Num.fixed(x(dd), 1)}\" cy=\"${Num.fixed(y(vv), 1)}\" r=1.8 />") }
+        val path = StringBuilder()
+        tr.rolling.forEachIndexed { i, (dd, vv) ->
+            val move = i == 0 || dd - tr.rolling[i - 1].first > 28
+            path.append(if (move) "M" else "L").append(Num.fixed(x(dd), 1)).append(',').append(Num.fixed(y(vv), 1))
+        }
+        sb.append("<path class=line d=\"$path\"/></svg>")
+        return sb.toString()
     }
 
     private fun StringBuilder.fig(label: String, value: String, note: String) {
@@ -241,6 +365,8 @@ object ResponseReportHtml {
                     o == Outcome.EFFICIENCY -> t.efficiencyPctPerHourWeek?.let { Num.signed(it, 1) + "%" } ?: Num.signed(v, 3)
                     o == Outcome.HR_AT_POWER -> Num.signed(v, 1) + " bpm"
                     o == Outcome.DECOUPLING -> Num.signed(v, 1) + " pts"
+                    o == Outcome.POWER_AT_HR -> Num.signed(v, 1) + " W"
+                    o == Outcome.SPEED_PER_HR -> Num.signed(v, 2)
                     else -> Num.signed(v, 1) + " W/h"
                 }
                 append("<td>${esc(text)}</td>")
@@ -259,6 +385,8 @@ object ResponseReportHtml {
         Outcome.HR_AT_POWER -> "HR at power"
         Outcome.DECOUPLING -> "drift"
         Outcome.POWER_FADE -> "power fade"
+        Outcome.POWER_AT_HR -> "power at HR"
+        Outcome.SPEED_PER_HR -> "speed per heartbeat"
     }
 
     private fun StringBuilder.row(label: String, a: String?, b: String?) {
@@ -480,6 +608,16 @@ details{margin-top:10px}
 summary{cursor:pointer;color:var(--pos);font-weight:600;padding:6px 0}
 .method{padding-left:20px;color:var(--mut);font-size:15px}
 .method li{margin-bottom:6px}
+.lede{font-size:19px;color:var(--mut);margin:0 0 18px;max-width:46em}
+.loose{color:var(--neg);font-weight:700}
+.warnbox{border-left:3px solid var(--neg);padding:6px 12px;background:var(--negb);font-size:15px}
+.finding{border-left:3px solid var(--pos);padding:2px 0 2px 14px;margin:14px 0}
+.finding h3{margin:0 0 4px}.finding p{margin:0}
+.legend{display:flex;flex-wrap:wrap;gap:14px;font-size:13px;color:var(--mut);margin:6px 0 8px}
+.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-2px}
+.multiples{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:18px}
+.multiples h3{margin:6px 0 2px;font-size:15px}.multiples h3 small{font-weight:400;color:var(--mut)}
+.pt{fill:var(--mut);opacity:.35}
 footer{color:var(--mut);font-size:13px;border-top:1px solid var(--rule)}
 @media(max-width:600px){.frow{grid-template-columns:minmax(0,1fr) 4.8em 5.2em;row-gap:2px}.ftrack{grid-column:1/-1;grid-row:2}table{font-size:13px}th,td{padding:6px 4px}}
 </style></head><body>"""

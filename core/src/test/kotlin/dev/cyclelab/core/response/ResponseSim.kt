@@ -33,6 +33,8 @@ object ResponseSim {
     ): List<ResponseRide> {
         val rnd = Random(seed)
         fun gauss() = sqrt(-2 * kotlin.math.ln(rnd.nextDouble().coerceAtLeast(1e-12))) * kotlin.math.cos(2 * PI * rnd.nextDouble())
+        val rnd2 = Random(seed * 7919 + 11)
+        fun gauss2() = sqrt(-2 * kotlin.math.ln(rnd2.nextDouble().coerceAtLeast(1e-12))) * kotlin.math.cos(2 * PI * rnd2.nextDouble())
         val days = weeks * 7
         val hoursByDay = Array(TrainingType.entries.size) { DoubleArray(days) }
         val tssByDay = DoubleArray(days)
@@ -94,6 +96,9 @@ object ResponseSim {
                 efficiency = if (steady) 1.60 + 0.04 * form - 0.006 * heat + (if (r.indoor) -0.05 else 0.0) + 0.3 * (r.intensityFactor!! - 0.7) + 0.04 * gauss() else null,
                 hrAtRefPower = if (rnd.nextDouble() < 0.7) 135 - 2.5 * form + 0.35 * heat + (if (r.indoor) 3.0 else 0.0) + 2.5 * gauss() else null,
                 decouplingPct = if (steady && r.hours >= 1.0) 5 - 1.0 * form + 0.15 * heat + 0.8 * (r.hours - 1.5) + 2.0 * gauss() else null,
+                // Power at a fixed HR: measured on most rides of any kind (its own random stream, so the
+                // other measures are unchanged from before it was added).
+                powerAtHr = if (rnd2.nextDouble() < 0.6) 200 + 6.0 * form - 0.8 * heat + (if (r.indoor) -6.0 else 0.0) + 8.0 * gauss2() else null,
             )
         }
     }
@@ -110,6 +115,8 @@ object ResponseSim {
     fun byFeel(seed: Int, gain: Map<TrainingType, Double> = emptyMap(), weeks: Int = 104, drift: Double = 0.06): List<ResponseRide> {
         val rnd = Random(seed)
         fun gauss() = sqrt(-2 * kotlin.math.ln(rnd.nextDouble().coerceAtLeast(1e-12))) * kotlin.math.cos(2 * PI * rnd.nextDouble())
+        val rnd2 = Random(seed * 7919 + 11)
+        fun gauss2() = sqrt(-2 * kotlin.math.ln(rnd2.nextDouble().coerceAtLeast(1e-12))) * kotlin.math.cos(2 * PI * rnd2.nextDouble())
         val days = weeks * 7
         // Form that training doesn't explain: random walk plus illness dips.
         val walk = DoubleArray(days)
@@ -184,6 +191,9 @@ object ResponseSim {
                 efficiency = if (steady) 1.60 + 0.04 * form - 0.006 * heat + (if (r.indoor) -0.05 else 0.0) + 0.3 * (r.intensityFactor!! - 0.7) + 0.04 * gauss() else null,
                 hrAtRefPower = if (rnd.nextDouble() < 0.7) 135 - 2.5 * form + 0.35 * heat + (if (r.indoor) 3.0 else 0.0) + 2.5 * gauss() else null,
                 decouplingPct = if (steady && r.hours >= 1.0) 5 - 1.0 * form + 0.15 * heat + 0.8 * (r.hours - 1.5) + 2.0 * gauss() else null,
+                // Power at a fixed HR: measured on most rides of any kind (its own random stream, so the
+                // other measures are unchanged from before it was added).
+                powerAtHr = if (rnd2.nextDouble() < 0.6) 200 + 6.0 * form - 0.8 * heat + (if (r.indoor) -6.0 else 0.0) + 8.0 * gauss2() else null,
             )
         }
     }
@@ -203,6 +213,26 @@ object ResponseSim {
             when (r.type) { TEMPO_SWEET_SPOT -> ss += h * f; THRESHOLD -> thr += h * f; VO2MAX -> vo2 += h * f * 0.6; else -> {} }
             r.copy(zoneHours = mapOf(ENDURANCE to (h - ss - thr - vo2 - ana).coerceAtLeast(0.0), TEMPO_SWEET_SPOT to ss,
                 THRESHOLD to thr, VO2MAX to vo2, TrainingType.RACING to ana))
+        }
+    }
+
+    /**
+     * A second bike, ridden in spells of a few months (so it overlaps seasons and training phases),
+     * whose power meter reads 6% low - or that fits differently: either way efficiency and power at a
+     * fixed HR read 6% lower and HR at the reference power 4 bpm higher on it. [ResponseRide.setup] names it.
+     */
+    fun withSecondBike(rides: List<ResponseRide>, seed: Int): List<ResponseRide> {
+        val rnd = Random(seed * 31 + 5)
+        val phase = rnd.nextDouble() * 2 * PI
+        val period = 150.0 + rnd.nextDouble() * 150
+        return rides.map { r ->
+            val b = sin(2 * PI * r.day / period + phase) > 0.4
+            if (!b) r.copy(setup = "A") else r.copy(
+                setup = "B",
+                efficiency = r.efficiency?.let { it * 0.94 },
+                powerAtHr = r.powerAtHr?.let { it * 0.94 },
+                hrAtRefPower = r.hrAtRefPower?.let { it + 4 },
+            )
         }
     }
 }

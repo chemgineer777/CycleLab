@@ -42,10 +42,10 @@ class ResponseCalibrationTest {
             "an early sign (or better) for some type in $earlySigns (${ci(earlySigns)})"
     }
 
-    private fun rate(seasons: List<() -> List<ResponseRide>>): Rate {
+    private fun rate(seasons: List<() -> List<ResponseRide>>, strict: Boolean = true): Rate {
         var n = 0; var types = 0; var pairs = 0; var lean = 0
         for (s in seasons) {
-            val r = ResponseModel.analyze(s(), halfLifeDays = ResponseModel.DEFAULT_HALF_LIFE_DAYS) ?: continue
+            val r = ResponseModel.analyze(s(), halfLifeDays = ResponseModel.DEFAULT_HALF_LIFE_DAYS, strict = strict) ?: continue
             n++
             if (r.responses.any { it.evidence != Evidence.UNCLEAR }) lean++
             if (r.responses.any { it.evidence.graded }) types++
@@ -96,5 +96,39 @@ class ResponseCalibrationTest {
         assertTrue(r.seasons >= 95, "$r")
         assertTrue(r.pct(r.intensityContrasts) <= 10.0, "intensity-contrast false alarms: $r")
         assertTrue(r.pct(r.types) <= 20.0, "single-type false alarms: $r")
+    }
+
+    /** Weighted zone time, drifting form, and half the time on a second bike that reads 6% low. */
+    @Test fun secondBike_driftingForm_falseAlarmsAtMostTenPercent() {
+        val r = rate((1..50).map { s -> { ResponseSim.withSecondBike(ResponseSim.withZoneTime(ResponseSim.season(1000 + s, emptyMap(), weeks = 78, drift = 0.06), s), s) } } +
+            (1..50).map { s -> { ResponseSim.withSecondBike(ResponseSim.withZoneTime(ResponseSim.season(2000 + s, emptyMap(), weeks = 156, drift = 0.06), s), s) } })
+        println("second bike, drifting form: $r")
+        assertTrue(r.seasons >= 95, "$r")
+        assertTrue(r.pct(r.types) <= 10.0, "single-type false alarms: $r")
+        assertTrue(r.pct(r.intensityContrasts) <= 10.0, "intensity-contrast false alarms: $r")
+    }
+
+    /** Weighted zone time, training by feel, and a second bike that reads 6% low. */
+    @Test fun secondBike_trainingByFeel_coachEvidenceAtMostTenPercent() {
+        val r = rate((1..50).map { s -> { ResponseSim.withSecondBike(ResponseSim.withZoneTime(ResponseSim.byFeel(3000 + s, weeks = 104), s), s) } } +
+            (1..50).map { s -> { ResponseSim.withSecondBike(ResponseSim.withZoneTime(ResponseSim.byFeel(4000 + s, weeks = 156), s), s) } })
+        println("second bike, training by feel: $r")
+        assertTrue(r.seasons >= 95, "$r")
+        assertTrue(r.pct(r.intensityContrasts) <= 10.0, "intensity-contrast false alarms: $r")
+        assertTrue(r.pct(r.types) <= 20.0, "single-type false alarms: $r")
+    }
+
+    /**
+     * The looser tests (report comparison mode, owner's request 2026-12-05) on the same null riders:
+     * they're expected to raise far more false alarms, which is the point of showing both.
+     */
+    @Test fun looseTests_raiseMoreFalseAlarms() {
+        val drift = rate((1..50).map { s -> { ResponseSim.withSecondBike(ResponseSim.withZoneTime(ResponseSim.season(1000 + s, emptyMap(), weeks = 78, drift = 0.06), s), s) } } +
+            (1..50).map { s -> { ResponseSim.withSecondBike(ResponseSim.withZoneTime(ResponseSim.season(2000 + s, emptyMap(), weeks = 156, drift = 0.06), s), s) } }, strict = false)
+        val feel = rate((1..50).map { s -> { ResponseSim.withSecondBike(ResponseSim.withZoneTime(ResponseSim.byFeel(3000 + s, weeks = 104), s), s) } } +
+            (1..50).map { s -> { ResponseSim.withSecondBike(ResponseSim.withZoneTime(ResponseSim.byFeel(4000 + s, weeks = 156), s), s) } }, strict = false)
+        println("loose, drifting form: $drift")
+        println("loose, training by feel: $feel")
+        assertTrue(drift.pct(drift.types) > 10.0 || feel.pct(feel.types) > 20.0, "looser tests should flag more null seasons: $drift / $feel")
     }
 }

@@ -204,4 +204,19 @@ data class FitnessReport(
     val powerMeters: PowerMeterReport? = null,
     /** Rides whose best efforts stand far above everything around them (possible power-meter errors). */
     val standoutEfforts: List<StandoutEffort> = emptyList(),
+    /** Each ride's fitness measures (for the report's charts), with the setup it was measured on. */
+    val measureTrends: List<MeasurePoint> = emptyList(),
+    /** The reference heart rate for "power at a fixed heart rate". */
+    val powerAtHrReference: PowerAtHr.Reference? = null,
+    /** False when the training-response model was run with the looser tests (comparison only). */
+    val strictTests: Boolean = true,
+)
+
+/** One ride's value of one fitness measure. */
+@Serializable
+data class MeasurePoint(
+    val epochDay: Long,
+    val outcome: dev.cyclelab.core.response.Outcome,
+    val value: Double,
+    val setup: String? = null,
 )

@@ -40,7 +40,7 @@ class ReportFlowTest : SeededFlowTestBase() {
             html = web?.let { shadowOf(it).lastLoadDataWithBaseURL?.data }
         }
         assertNotNull("WebView got the report", html)
-        assertTrue(html!!.contains("How far to trust this"))
+        assertTrue(html!!.contains("Correlation, causation and data limits"))
         assertTrue(html!!.contains("independent"))
         assertFalse(html!!.contains("<script"))
         compose.onNodeWithContentDescription("Back").performClick()

@@ -12,6 +12,27 @@ file paths, test output and error messages exactly as they were; don't paraphras
 - **Rejected approaches:** what was tried and why it was dropped.
 - **Open questions for the owner:**
 
+## 2026-12-05 19:20 UTC — `claude/project-thread-f7y9ab` (v0.3.8)
+
+- **Goal (owner):** after an uploaded Python "Training zones vs performance" analysis was compared with CycleLab:
+  "Sure, but let's not call it commute. Just classify it as a ride with power or not. Can you account for the power
+  meter discrepancy instead of ignoring one? ... It could be a bike fit thing effecting my efficiency. I do prefer
+  the layout of the report from the new code." Then: "Can you generate a report with and without the stricter tests
+  to compare?"
+- **Done:** `Outcome.POWER_AT_HR` (`fitness/PowerAtHr.kt`, `RideSummary.hrPower` (`HrPowerProfile`, compact: a first version with per-bin objects grew summaries.json past `RideStoreRobustnessTest`'s 100 MB-per-250-ride-run limit), ANALYSIS_VERSION 6);
+  `Outcome.SPEED_PER_HR` (charted only); `ResponseRide.setup` fixed effects + `setupOffsets`; `strict` flag
+  (`--tests loose`); new report layout (`report/ReportFindings.kt`, `ResponseReportHtml.render`);
+  `ResponseSim.withSecondBike` + powerAtHr in the sims; calibration tests for a second bike and loose mode.
+- **Owner's data (unseen-week skill, hl 365):** base +9.85%; +setups +9.21%; +power at HR +9.82% (setups +8.88%);
+  +speed per HR +7.94% (setups +5.97%); all +6.67%; power at HR alone +8.36% (early signs anaerobic t 2.17,
+  aerobic t 1.98); speed alone −0.11%, without MTB −0.94%. 468 rides measure power at HR. The second
+  power meter reads clearly differently from the main one (details in the project's private notes, not here). Shipped
+  model = power at HR + setups: +8.9%, nothing graded. After the compact profile (bin centre HR instead of mean HR):
+  477 rides, skill +9.0%, nothing graded.
+- **Calibration (100 seasons):** second bike drifting 6% types / 3% contrasts; by feel 12% / 1%. Loose tests:
+  drifting 72% / 38%, by feel 75% / 40%.
+- **Rejected:** speed per heartbeat in the model (no signal, dilutes); dropping a meter (owner).
+
 ## 2026-12-05 09:10 UTC — `claude/project-thread-rt180a` (v0.3.7)
 
 - **Goal (owner):** "If I am getting fitter from training, why can it not determine what type of efforts make

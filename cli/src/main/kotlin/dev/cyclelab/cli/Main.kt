@@ -40,6 +40,9 @@ Options:
   --cache <file>      Store parsed ride summaries here; later runs only parse new files
   --json <file>       Also write the full analysis as JSON
   --report <file>     Also write the training response report (one self-contained HTML page)
+  --tests <mode>      strict (default) or loose: loose grades the training-response model and report
+                      with looser tests (bootstrap only, no placebo or multiple-testing correction),
+                      for comparison only
   --exclude <ids>     Comma-separated ride ids (e.g. ride-1714550400) to leave out of the analysis
   --ignore-power <ids> Ride ids whose power data is wrong; they count from heart rate only
   --ref-power <W>     Power for the "HR at reference power" trend (default ~65% of FTP)
@@ -149,7 +152,8 @@ private fun run(args: Array<String>) {
         runCatching { json.decodeFromString(ListSerializer(WellnessDay.serializer()), f.readText()) }
             .getOrElse { System.err.println("Ignoring unreadable ${f.path}: ${it.message}"); emptyList() }
     }
-    val report = FitnessAnalyzer.analyze(summaries.values.toList(), settings, wellness = wellness)
+    val strictTests = when (opts["tests"] ?: "strict") { "strict" -> true; "loose" -> false; else -> fail("--tests must be strict or loose") }
+    val report = FitnessAnalyzer.analyze(summaries.values.toList(), settings, wellness = wellness, strictTests = strictTests)
     println(TextReport.render(report))
     opts["json"]?.let { File(it).writeText(json.encodeToString(dev.cyclelab.core.fitness.FitnessReport.serializer(), report)); System.err.println("Wrote $it") }
     opts["report"]?.let { out ->

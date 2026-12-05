@@ -2,6 +2,7 @@ package dev.cyclelab.core.metrics
 
 import dev.cyclelab.core.model.DurabilityPoint
 import dev.cyclelab.core.model.FatigueSegment
+import dev.cyclelab.core.model.HrPowerProfile
 import dev.cyclelab.core.model.HrPowerModel
 import dev.cyclelab.core.model.Ride
 import dev.cyclelab.core.model.RideStreams
@@ -15,7 +16,7 @@ object RideAnalyzer {
      * apps and the CLI re-analyse older summaries from their original FIT files.
      *  1 - initial release; 2 - dropouts, sustained max HR, multisport legs, local day, decoupling window.
      */
-    const val ANALYSIS_VERSION = 5 // 3: power spikes (meter glitches) removed; 4: which power meter measured the ride; 5: HR onset/recovery events, HR during best 5 min
+    const val ANALYSIS_VERSION = 6 // 3: power spikes (meter glitches) removed; 4: which power meter measured the ride; 5: HR onset/recovery events, HR during best 5 min; 6: power by HR bin
 
     private const val WARMUP_SEC = 600
     private const val BLOCK_SEC = 30
@@ -77,7 +78,39 @@ object RideAnalyzer {
             deviceThresholdHr = ride.device.thresholdHr,
             powerMeterId = ride.powerSource?.id?.takeIf { p != null },
             powerMeterName = ride.powerSource?.name?.takeIf { p != null },
+            hrPower = if (p != null && hr != null) hrPowerProfile(p, hr) else null,
         )
+    }
+
+    /**
+     * 60 s smoothed power against 60 s smoothed HR, after the first 10 minutes, in 2-bpm bins. Seconds
+     * with HR dropouts in the minute, or smoothed power under 50 W (coasting), are left out.
+     */
+    fun hrPowerProfile(p: IntArray, hr: IntArray, window: Int = 60): HrPowerProfile? {
+        val n = minOf(p.size, hr.size)
+        if (n < WARMUP_SEC + window) return null
+        val ps = LongArray(n + 1); val hs = LongArray(n + 1); val hc = IntArray(n + 1)
+        for (i in 0 until n) {
+            ps[i + 1] = ps[i] + p[i]
+            hs[i + 1] = hs[i] + (if (hr[i] > 0) hr[i] else 0)
+            hc[i + 1] = hc[i] + (if (hr[i] > 0) 1 else 0)
+        }
+        val sec = HashMap<Int, Int>(); val sp = HashMap<Int, Double>()
+        for (end in maxOf(WARMUP_SEC, window)..n) {
+            val c = hc[end] - hc[end - window]
+            if (c < window * 0.9) continue
+            val pw = (ps[end] - ps[end - window]).toDouble() / window
+            if (pw < 50) continue
+            val h = (hs[end] - hs[end - window]).toDouble() / c
+            if (h < 80 || h > 220) continue
+            val bin = (h / 2).toInt() * 2
+            sec[bin] = (sec[bin] ?: 0) + 1
+            sp[bin] = (sp[bin] ?: 0.0) + pw
+        }
+        if (sec.isEmpty()) return null
+        val lo = sec.keys.min(); val hi = sec.keys.max()
+        val bins = (lo..hi step 2).toList()
+        return HrPowerProfile(lo, bins.map { sec[it] ?: 0 }, bins.map { b -> sec[b]?.let { k -> kotlin.math.round(sp.getValue(b) / k).toInt() } ?: 0 })
     }
 
     /** Mean HR over the window that produced the best [duration]-second power. */
