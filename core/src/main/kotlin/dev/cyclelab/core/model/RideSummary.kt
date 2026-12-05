@@ -47,6 +47,8 @@ data class RideSummary(
     val decouplingPct: Double? = null,
     /** Average HR during the best 20-min power window (used to estimate threshold HR). */
     val hrAtBest20Min: Double? = null,
+    /** Mean HR during the best 5-min power (how close to all-out that effort was). */
+    val hrAtBest5Min: Double? = null,
 
     /** Mean-maximal power: duration (s) -> best average watts. */
     val mmp: Map<Int, Int> = emptyMap(),
@@ -60,6 +62,8 @@ data class RideSummary(
     val fatigueSegments: List<FatigueSegment> = emptyList(),
     val durability: List<DurabilityPoint> = emptyList(),
     val hrModel: HrPowerModel? = null,
+    /** Submaximal efforts' HR onset and recovery (needs power and HR). */
+    val hrEvents: List<HrEvent> = emptyList(),
 
     val deviceVo2Max: Double? = null,
     val deviceFtp: Int? = null,
@@ -85,6 +89,31 @@ data class FatigueSegment(
     val avgTempC: Double?,
     val cumulativeKj: Double?,
 )
+
+/**
+ * One submaximal effort's heart-rate response (see [dev.cyclelab.core.metrics.HrKinetics]).
+ * [ONSET][Kind.ONSET]: HR rising into an effort; [RECOVERY][Kind.RECOVERY]: HR falling after one.
+ */
+@Serializable
+data class HrEvent(
+    val kind: Kind,
+    /** Moving seconds into the ride where the effort starts (onset) or ends (recovery). */
+    val atSec: Int,
+    /** Mean power of the effort, W. */
+    val effortW: Double,
+    /** Mean power of the easy part before (onset) or after (recovery), W. */
+    val easyW: Double,
+    /** HR at the start of the change, bpm (before the effort, or at its end). */
+    val fromHr: Double,
+    /** HR at the end of the change, bpm (3 min into the effort, or 60 s into recovery). */
+    val toHr: Double,
+    /** On-kinetics time constant, s (onset only). */
+    val tauSec: Double?,
+    /** HR drop in the first 60 s of recovery, bpm (recovery only). */
+    val dropBpm60: Double?,
+) {
+    enum class Kind { ONSET, RECOVERY }
+}
 
 /** Best power for a duration, using only the part of the ride after [afterKj] kJ of work. */
 @Serializable

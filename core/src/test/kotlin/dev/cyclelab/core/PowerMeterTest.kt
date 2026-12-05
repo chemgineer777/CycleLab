@@ -62,7 +62,7 @@ class PowerMeterTest {
         assertTrue("778899" in ps.name && "Srm" in ps.name, ps.name)
         val s = RideAnalyzer.summarize(ride)
         assertEquals(ps.id, s.powerMeterId)
-        assertEquals(4, RideAnalyzer.ANALYSIS_VERSION)
+        assertTrue(RideAnalyzer.ANALYSIS_VERSION >= 4)
 
         // Indoors with only a smart trainer, the trainer is the power source; with no serial, the ANT+ number identifies it.
         val trainer = FitParser.parse(fitWithDevices(listOf(device(AntplusDeviceType.FITNESS_EQUIPMENT, null, Manufacturer.WAHOO_FITNESS)))) as ParseResult.Success

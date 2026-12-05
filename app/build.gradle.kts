@@ -15,8 +15,8 @@ android {
         applicationId = "dev.cyclelab.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "0.3.2"
+        versionCode = 10
+        versionName = "0.3.4"
     }
 
     // Permanent personal signing key, kept OUT of git (signing/ is ignored; the repo is public).

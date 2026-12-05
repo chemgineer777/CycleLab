@@ -179,8 +179,12 @@ object FitnessAnalyzer {
         // power over the same window.
         val shortCp = ArrayList<TrendPoint>()
         val shortBest5 = ArrayList<TrendPoint>()
+        // Heart rate confirms an effort was all-out: its average HR must be close to what you typically
+        // hold in your best efforts of that length (not your sprint max HR). Rides without HR can't be
+        // checked and count as before.
+        val allOut = AllOutCheck(rides)
         for (d in days.distinct()) {
-            val inWin = byDay.between(d - MARKER_WINDOW_DAYS + 1, d).filter { rides[it].hasPower }
+            val inWin = byDay.between(d - MARKER_WINDOW_DAYS + 1, d).filter { rides[it].hasPower && allOut.confirmed(rides[it]) }
             if (inWin.isEmpty()) continue
             val curve = maxCurve(inWin.map { rides[it].mmp })
             // Only a window that contains a genuinely hard 5-min effort says anything about 5-min
@@ -193,7 +197,11 @@ object FitnessAnalyzer {
                 shortCp += TrendPoint(d, fit.cp)
             }
         }
+        val kinetics = HrKineticsNorm.byRide(dated)
         val insights = InsightsAnalyzer.analyze(
+            hrAtRefPoints = hrAtRef,
+            onsetPoints = dated.mapNotNull { r -> kinetics[r.summary.id]?.onsetRiseBpm?.let { TrendPoint(r.day, it) } },
+            recoveryPoints = dated.mapNotNull { r -> kinetics[r.summary.id]?.recoveryDropBpm?.let { TrendPoint(r.day, it) } },
             rides = dated,
             eftpMarker = shortCp,
             efPoints = efAdjusted,
@@ -235,6 +243,7 @@ object FitnessAnalyzer {
             readinessTrend = ReadinessAnalyzer.trend(endDay - 89, endDay, pmc, wellness),
             powerMeters = PowerMeterGuard.analyze(dated, normalizedEfficiencyByRide(dated, pmc.associate { it.epochDay to it.ctl }, adjustIntensity = false)),
             trainingResponse = ResponseModel.analyze(responseRides(dated, refPower)),
+            standoutEfforts = StandoutEfforts.find(dated.filter { it.summary.hasPower }.map { StandoutEfforts.Effort(it.summary.id, it.day, it.summary.mmp) }),
         )
         return report.copy(coach = CoachAnalyzer.analyze(report, dated, settings, endDay, wellness, plans))
     }
@@ -486,8 +495,8 @@ object FitnessAnalyzer {
     /** The ride as if no power meter had been fitted: it still counts, from heart rate. */
     fun withoutPower(s: RideSummary): RideSummary = s.copy(
         hasPower = false, avgPower = null, normalizedPower = null, maxPower = null, workKj = null,
-        efficiencyFactor = null, decouplingPct = null, hrAtBest20Min = null, mmp = emptyMap(),
-        powerHist = emptyList(), powerHist30s = emptyList(), durability = emptyList(), hrModel = null,
+        efficiencyFactor = null, decouplingPct = null, hrAtBest20Min = null, hrAtBest5Min = null, mmp = emptyMap(),
+        powerHist = emptyList(), powerHist30s = emptyList(), durability = emptyList(), hrModel = null, hrEvents = emptyList(),
         fatigueSegments = s.fatigueSegments.map { it.copy(avgPower = null, normalizedPower = null, wattsPerBeat = null, cumulativeKj = null) },
         deviceFtp = null,
     )
@@ -631,4 +640,25 @@ object FitnessAnalyzer {
     )
 
     private fun List<Double>.meanOrNull(): Double? = if (isEmpty()) null else average()
+}
+
+/**
+ * Was a ride's best effort all-out? Its average HR over the best 5 (or 20) minutes must reach 95% of
+ * what you typically hold in your best efforts of that length (the 90th percentile across your rides),
+ * so a 20-min effort is judged against 20-min efforts, not against sprint max HR.
+ */
+class AllOutCheck(rides: List<RideSummary>) {
+    private fun ref(xs: List<Double>): Double? = xs.sorted().takeIf { it.size >= 10 }?.let { it[(it.size * 9) / 10] }
+    private val ref5 = ref(rides.mapNotNull { it.hrAtBest5Min })
+    private val ref20 = ref(rides.mapNotNull { it.hrAtBest20Min })
+
+    fun confirmed(r: RideSummary): Boolean {
+        if (!r.hasHr || (r.hrAtBest5Min == null && r.hrAtBest20Min == null)) return true
+        val ok5 = ref5 != null && r.hrAtBest5Min != null && r.hrAtBest5Min >= FRACTION * ref5
+        val ok20 = ref20 != null && r.hrAtBest20Min != null && r.hrAtBest20Min >= FRACTION * ref20
+        // Before there's a reference to judge by, nothing is rejected.
+        return ok5 || ok20 || (ref5 == null && ref20 == null)
+    }
+
+    companion object { const val FRACTION = 0.95 }
 }

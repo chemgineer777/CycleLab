@@ -66,6 +66,24 @@ Key files:
 - `core/.../sync/IcuApi.kt` — intervals.icu JSON (wellness, events) and the workout text format;
   `PlanPublisher` sends a plan to the calendar, replacing only CycleLab's own events
   (`external_id` `cyclelab-…` or the "Planned by CycleLab" marker).
+- `core/.../fitness/StandoutEfforts.kt` — names rides whose 5/20/60-min best is ≥15% above every other ride
+  within ±180 days (≥10 others): usually a power meter reading high. Shown as a trust note in the report;
+  never excluded automatically (the rider chooses "Ignore power data"). `FitnessReport.standoutEfforts`.
+- `core/.../metrics/HrKinetics.kt` — submaximal HR kinetics per ride (`RideSummary.hrEvents`, ANALYSIS_VERSION 5):
+  ONSET = ≥60 s easy then ≥180 s steady at ≥1.6× (τ fitted 5–120 s, HR rise at 3 min); RECOVERY = ≥180 s
+  steady effort then ≥60 s at ≤1/1.6 (HR drop in 60 s). `fitness/HrKineticsNorm.kt` adjusts each event for
+  power step and starting HR (rider-wide OLS, ≥30 events) → per-ride "HR rise into efforts" (lower = fitter)
+  and "HR recovery" (higher = fitter). These and "HR at reference power" are extra `InsightsAnalyzer` markers
+  (28-day medians, ≥30 rides; lower-is-better markers report % improvement). Kept OUT of `ResponseModel`
+  (they diluted its unseen-week skill on the owner's data, +6.1% → +1%).
+- `AllOutCheck` (in `FitnessAnalyzer.kt`) — eFTP / 5-min markers only use rides whose HR in the best 5 or
+  20 min is ≥95% of the rider's 90th-percentile HR for that duration (`RideSummary.hrAtBest5Min`,
+  `hrAtBest20Min`); rides without HR count as before. Judged per duration, not against sprint max HR.
+- Dose for "return per hour" and the model = whole rides by `TrainingType` (owner's choice, Dec 2026). Tried
+  and rejected on real data: time in zone (30 s power, HR zones without power), optionally scaled to fitness
+  (CTL) — worse unseen-week skill and it failed the coach's random-season test; a 2 h cap on session hours;
+  estimating power from HR + its rate of change on no-power rides (found all ≥2 min efforts but only 54% of
+  its flags were real). No-power hours are a control column in both regressions.
 - `core/.../fitness/PowerMeters.kt` — power-meter guard: each meter vs the main (most-used) one by
   normalised EF on steady rides within ±60 days; ≥20% apart is flagged (owner's choice). Meter identity comes from FIT
   `device_info` (BIKE_POWER, else FITNESS_EQUIPMENT) → `RideSummary.powerMeterId` (ANALYSIS_VERSION 4).
@@ -159,13 +177,13 @@ Key files:
 
 | Command | What |
 |---|---|
-| `./gradlew :core:test` | 205 engine tests (known-truth physiology, FIT edge cases, scale, sync vs fake server, exclusion, readiness, plans, power meters, training response) |
+| `./gradlew :core:test` | 216 engine tests (known-truth physiology, FIT edge cases, scale, sync vs fake server, exclusion, readiness, plans, power meters, training response) |
 | `./gradlew :app:testDebugUnitTest -ProboDir=<dir>` | 206 app tests (screens, flows, sync worker, storage, re-analysis) |
 | `tools/fake-icu/e2e.sh` | CLI sync end-to-end against a Python fake intervals.icu |
 | `./gradlew :app:assembleDebug` | `app/build/outputs/apk/debug/app-debug.apk` |
 | `./gradlew :cli:installDist` | `cli/build/install/cyclelab/bin/cyclelab` |
 
-Status: core 205 tests, app 206 tests (v0.3.2), all passing in isolation. Flow tests record messages through `AppTasks.onPost` (as they are posted), which fixed the old
+Status: core 216 tests, app 206 tests (v0.3.2; at v0.3.3/v0.3.4 only `ReportFlowTest` was re-run), all passing in isolation. Flow tests record messages through `AppTasks.onPost` (as they are posted), which fixed the old
 flakes where the UI consumed a snackbar message before the tests' collector saw it.
 `ScalePerformanceTest` now times the fastest of 5 runs after a full warm-up; `analyze` is ~90–130 ms for
 1,500 rides and linear (ratio ~2.4) since the "what worked" window loop and rolling median stopped
@@ -196,7 +214,7 @@ app** (an uninstall would delete their on-phone rides). v0.1.0 was signed with a
 key (`0128a4c5…3a7ff0`) that no longer exists, so moving to v0.2.0 needed one uninstall + re-sync.
 
 **Releasing an APK:** bump `versionCode` and `versionName` in `app/build.gradle.kts` for every APK you hand
-over (now `versionCode = 8`, `versionName = "0.3.2"`), build it signed with the owner's key (above), and
+over (now `versionCode = 10`, `versionName = "0.3.4"`), build it signed with the owner's key (above), and
 copy it to the project's `releases/` folder as `cyclelab-v<versionName>-debug.apk`. Cloud builds need
 network access to `dl.google.com`; check with `curl -sI https://dl.google.com` before starting.
 

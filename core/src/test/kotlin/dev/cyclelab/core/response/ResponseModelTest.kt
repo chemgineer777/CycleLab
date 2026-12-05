@@ -190,6 +190,34 @@ class ResponseModelTest {
         assertTrue(ms < 1500, "took $ms ms")
     }
 
+    /**
+     * Each ride's score is centred per measure. Before, a ride's score jumped by several SDs with
+     * which measures it happened to have (only HR at power vs all of them), so the score history
+     * and the 12-week change read as nonsense.
+     */
+    @Test fun scores_areCentredWhicheverMeasuresARideHas() {
+        val r = assertNotNull(ResponseModel.analyze(season(21, mapOf(VO2MAX to 0.3))))
+        val all = r.scoreByDay.map { it.second }
+        assertTrue(kotlin.math.abs(all.average()) < 0.3, "mean ${all.average()}")
+        val sd = sqrt(all.sumOf { (it - all.average()) * (it - all.average()) } / all.size)
+        assertTrue(sd in 0.3..2.0, "sd $sd")
+    }
+
+    /**
+     * Rides without power (commutes, mountain biking) have no type. They're held fixed as their own
+     * column, so the model still runs and still finds what works when a third of riding has no power.
+     */
+    @Test fun ridingWithoutPower_isHeldFixed() {
+        val truth = mapOf(VO2MAX to 0.6, THRESHOLD to 0.3, ENDURANCE to 0.1)
+        val rnd = Random(3)
+        val rides = season(1, truth, weeks = 156, drift = 0.02).map {
+            if (it.type == ENDURANCE && rnd.nextDouble() < 0.5) it.copy(type = null, efficiency = null, hrAtRefPower = null, decouplingPct = null) else it
+        }
+        val r = assertNotNull(ResponseModel.analyze(rides))
+        show(r, "no-power share")
+        assertEquals(VO2MAX, r.responses.first().type)
+    }
+
     @Test fun deterministic() {
         val rides = season(9, mapOf(THRESHOLD to 0.2))
         assertEquals(ResponseModel.analyze(rides), ResponseModel.analyze(rides))

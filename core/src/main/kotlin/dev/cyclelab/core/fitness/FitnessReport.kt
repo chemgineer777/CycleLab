@@ -193,4 +193,6 @@ data class FitnessReport(
     val trainingResponse: dev.cyclelab.core.response.ResponseModelReport? = null,
     /** Power-meter comparison; null unless rides came from two or more meters. */
     val powerMeters: PowerMeterReport? = null,
+    /** Rides whose best efforts stand far above everything around them (possible power-meter errors). */
+    val standoutEfforts: List<StandoutEffort> = emptyList(),
 )

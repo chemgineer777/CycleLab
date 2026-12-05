@@ -104,7 +104,8 @@ object ResponseReportBuilder {
             method = listOf(
                 "Your history is cut into 4-week blocks, starting a new one every week, so neighbouring blocks overlap.",
                 "For each block, each fitness marker is compared with its value one week after the block ends (adaptations take time to show).",
-                "\"Return per hour\" comes from a multiple regression across blocks: the change per hour of one kind of training, holding the others and your starting fitness fixed. The ± range is a 95% confidence interval.",
+                "\"Return per hour\" comes from a multiple regression across blocks: the change per hour of one kind of training, holding the others, your starting fitness and any riding without power fixed. Each ride counts as a whole toward its kind of training. The ± range is a 95% confidence interval.",
+                "Markers that need an all-out effort (eFTP, 5-min power) only use efforts that heart rate confirms were all-out: average HR within 5% of what you typically hold in your best efforts of that length. The heart-rate markers (HR at a fixed power, HR rise into efforts, HR recovery) come from ordinary rides and need no test.",
                 "Correlations are Spearman rank correlations. Because blocks overlap, only about one in four is independent, and p-values use that smaller number. They are then multiplied by the number of features tested (Bonferroni), so a chance pattern rarely passes.",
                 "Evidence is \"clear\" at 2.5 standard errors from zero, \"possible\" at 1.5 to 2.5, otherwise \"unclear\".",
                 "\"What the model learned\" works ride by ride instead of block by block: each steady ride's efficiency, heart rate at a fixed power, aerobic drift and power fade are explained by the hours of each kind of training in the previous 6 weeks, how tired you were going in, your level before that, and the ride's conditions (heat, indoors, intensity, length, climbing).",
@@ -155,6 +156,8 @@ object ResponseReportBuilder {
             (if (more.isNotEmpty()) " Also: $more." else "")
     }
 
+    private fun durationLabel(sec: Int): String = if (sec % 60 == 0) "${sec / 60}-min" else "${sec}-s"
+
     private fun trust(r: FitnessReport, markers: List<MarkerSection>): List<TrustNote> {
         val out = ArrayList<TrustNote>()
         val rides = r.rides.filter { !it.excluded }.sortedBy { it.epochDay }
@@ -180,6 +183,22 @@ object ResponseReportBuilder {
         val monthsCovered = rides.map { EpochDays.toIso(it.epochDay).substring(5, 7) }.distinct().size
         if (monthsCovered < 10) out += TrustNote(TrustLevel.WARN, "Only $monthsCovered calendar months covered",
             "Training type and season go together (base in winter, racing in summer), so a type can get credit for a seasonal rise.")
+        // Rides without power have no training type: they count toward load but not toward any kind.
+        val hours = rides.sumOf { it.movingMin }
+        val noPowerHours = rides.filter { it.normalizedPower == null || it.powerIgnored }.sumOf { it.movingMin }
+        if (hours > 0 && noPowerHours / hours >= 0.2) out += TrustNote(TrustLevel.WARN,
+            "${Num.fixed(noPowerHours / hours * 100, 0)}% of your riding has no power",
+            "Those rides (${Num.fixed(noPowerHours / 60, 0)} h) count toward your load and are held fixed in the comparisons, but they can't be sorted into a kind of training, so what they did for you can't be credited to one.")
+        // A single best effort far above everything around it can carry a finding on its own.
+        val standout = r.standoutEfforts.filter { s -> rides.any { it.id == s.rideId } }
+        if (standout.isNotEmpty()) {
+            val list = standout.take(3).joinToString("; ") { e ->
+                "${EpochDays.toIso(e.epochDay)}: ${durationLabel(e.durationSec)} ${e.watts} W, ${Num.fixed(e.marginPct, 0)}% above any other ride within 6 months (${e.nextBestWatts} W)"
+            }
+            out += TrustNote(TrustLevel.WARN,
+                "${standout.size} ride${if (standout.size == 1) "" else "s"} far above everything around ${if (standout.size == 1) "it" else "them"}",
+                "$list. If the power meter read high that day, open the ride and choose \"Ignore power data\": one effort like this sets eFTP and 5-min power for weeks and can make the training before it look better than it was.")
+        }
         // Best-effort markers.
         out += TrustNote(TrustLevel.WARN, "eFTP and 5-min power only move when you go hard",
             "A block with hard efforts can look better partly because it revealed fitness rather than built it. Aerobic efficiency doesn't have this problem.")
