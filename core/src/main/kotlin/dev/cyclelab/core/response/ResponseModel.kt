@@ -144,6 +144,12 @@ data class ResponsePrior(val mean: Map<TrainingType, Double> = emptyMap(), val s
  *  - the ride's conditions: indoor, intensity, temperature, duration and climbing.
  * The per-type effects of all measures are standardised and averaged into one composite effect.
  *
+ * Dose = whole rides by their session type. Tried and rejected on the owner's data (Dec 2026): time
+ * in zone, optionally with HR zones and scaled to fitness (unseen-week skill +3.8% / -1.2% vs +6.1%);
+ * and only the minutes inside sustained (≥2 min) efforts on power rides, the rest of the ride counted
+ * as endurance (skill +1.7% vs +6.0%; with 100 simulated riders who train by feel it graded an
+ * intensity contrast in 11% vs 6%).
+ *
  * Trust comes from two checks, not from the fit: uncertainty by a block bootstrap (4-week blocks,
  * because neighbouring weeks are strongly linked) and forward-chained validation (train on the
  * past, predict the next 4 weeks; must beat "same as your last 4 weeks"). Only then are effects
