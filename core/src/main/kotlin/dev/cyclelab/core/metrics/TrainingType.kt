@@ -26,24 +26,5 @@ enum class TrainingType(val label: String, val description: String) {
             SessionType.RACE_OR_HARD_GROUP -> RACING
             SessionType.HR_ONLY -> null
         }
-
-        /**
-         * A structured session (tempo, sweet spot, threshold or VO2max work) rarely runs past this; the
-         * rest of a longer ride is riding around the efforts. A 5-hour ride with 10 minutes of VO2max
-         * work is not 5 hours of VO2max training.
-         */
-        const val SESSION_MAX_HOURS = 2.0
-
-        /**
-         * Hours of a ride credited to each kind of training: the ride's own type for up to
-         * [SESSION_MAX_HOURS] when it's a structured session, the rest as endurance. Endurance and
-         * racing rides count in full. Empty when the ride has no type.
-         */
-        fun hoursByType(type: TrainingType?, hours: Double): Map<TrainingType, Double> = when (type) {
-            null -> emptyMap()
-            ENDURANCE, RACING -> mapOf(type to hours)
-            else -> if (hours <= SESSION_MAX_HOURS) mapOf(type to hours)
-                else mapOf(type to SESSION_MAX_HOURS, ENDURANCE to hours - SESSION_MAX_HOURS)
-        }
     }
 }

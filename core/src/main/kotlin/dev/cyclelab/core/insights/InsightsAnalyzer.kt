@@ -122,10 +122,12 @@ object InsightsAnalyzer {
     private const val STEP_DAYS = 7
     private const val MIN_WINDOWS = 8
     private const val BURN_IN_DAYS = 42
+    /** Rides measuring a submaximal marker before it's analysed. */
+    private const val MIN_MARKER_POINTS = 30
     /** Fitness gains show up roughly a week after the training that caused them. */
     const val ADAPTATION_LAG_DAYS = 7
 
-    private class Marker(val name: String, val description: String, val unit: String, val byDay: Map<Long, Double>)
+    private class Marker(val name: String, val description: String, val unit: String, val byDay: Map<Long, Double>, val higherIsBetter: Boolean = true)
 
     fun analyze(
         rides: List<DatedRide>,
@@ -136,6 +138,10 @@ object InsightsAnalyzer {
         endDay: Long,
         /** Nightly sleep, when recorded, becomes one more thing "what worked" can test. */
         sleepByDay: Map<Long, Double> = emptyMap(),
+        /** Submaximal markers (per ride): HR at the fixed reference power, HR rise into efforts, HR recovery. */
+        hrAtRefPoints: List<TrendPoint> = emptyList(),
+        onsetPoints: List<TrendPoint> = emptyList(),
+        recoveryPoints: List<TrendPoint> = emptyList(),
     ): InsightsReport {
         if (rides.isEmpty() || rides.last().day - rides.first().day < BURN_IN_DAYS + HORIZON_DAYS) {
             return InsightsReport(emptyList(), emptyList(), listOf("Not enough history yet - you need roughly 3+ months of rides with power and HR for meaningful results."))
@@ -149,8 +155,16 @@ object InsightsAnalyzer {
                 stepSeries(eftpMarker, firstDay, endDay, maxCarryDays = 14)),
             Marker("Aerobic efficiency", "Efficiency factor (NP ÷ HR) on steady rides, temperature-adjusted, 28-day median", "W/bpm",
                 rollingMedianSeries(efPoints, 28, 3, firstDay, endDay)),
-            Marker("5-min power", "Best 5-min power in the previous 4 weeks (VO2max proxy)", "W",
+            Marker("5-min power", "Best all-out 5-min power in the previous 4 weeks (VO2max proxy; heart rate confirms the effort was all-out)", "W",
                 stepSeries(best5, firstDay, endDay, maxCarryDays = 14)),
+        ) + listOfNotNull(
+            // Submaximal markers: no all-out effort needed, so they move whether or not you tested.
+            Marker("HR at reference power", "Heart rate at a fixed power, temperature-adjusted, 28-day median (lower is fitter; changes are shown as % improvement)", "bpm",
+                rollingMedianSeries(hrAtRefPoints, 28, 3, firstDay, endDay), higherIsBetter = false).takeIf { hrAtRefPoints.size >= MIN_MARKER_POINTS },
+            Marker("HR rise into efforts", "How far heart rate climbs in the first 3 min of a steady effort, for a typical step in power, 28-day median (lower is fitter; changes are shown as % improvement)", "bpm",
+                rollingMedianSeries(onsetPoints, 28, 3, firstDay, endDay), higherIsBetter = false).takeIf { onsetPoints.size >= MIN_MARKER_POINTS },
+            Marker("HR recovery", "How far heart rate falls in the first minute after a steady effort, for a typical effort, 28-day median (higher is fitter)", "bpm",
+                rollingMedianSeries(recoveryPoints, 28, 3, firstDay, endDay)).takeIf { recoveryPoints.size >= MIN_MARKER_POINTS },
         )
 
         val results = markers.map { analyzeMarker(it, rides, ctl, firstDay, endDay, sleepByDay) }
@@ -163,7 +177,9 @@ object InsightsAnalyzer {
         return InsightsReport(results, headlines(results), caveats)
     }
 
-    private fun analyzeMarker(m: Marker, rides: List<DatedRide>, ctl: Map<Long, Double>, firstDay: Long, endDay: Long, sleepByDay: Map<Long, Double>): MarkerInsight {
+    private fun analyzeMarker(
+        m: Marker, rides: List<DatedRide>, ctl: Map<Long, Double>, firstDay: Long, endDay: Long, sleepByDay: Map<Long, Double>,
+    ): MarkerInsight {
         val h = HORIZON_DAYS
         // Adaptation trails training (and a test only reveals it afterwards), so the marker change is
         // measured over the same span shifted ADAPTATION_LAG_DAYS later than the training block.
@@ -171,7 +187,8 @@ object InsightsAnalyzer {
             val a = m.byDay[d + ADAPTATION_LAG_DAYS] ?: return null
             val b = m.byDay[d + h + ADAPTATION_LAG_DAYS] ?: return null
             if (a <= 0) return null
-            return (b - a) / a * 100.0
+            // Change as a % improvement: for lower-is-better markers a fall is a gain.
+            return (if (m.higherIsBetter) 1.0 else -1.0) * (b - a) / a * 100.0
         }
 
         // --- Block features ------------------------------------------------------------------
@@ -226,22 +243,18 @@ object InsightsAnalyzer {
                     keySessions = rs.sortedByDescending { it.metrics.tss }.take(5)
                         .map { BlockSession(it.summary.id, it.day, it.metrics.sessionType, it.metrics.tss) },
                 )
+                // Hours (and TSS) per kind of training: whole rides, as classified. Tried and dropped
+                // (Dec 2026, owner's choice on real data): time in zone, optionally scaled to fitness. It
+                // predicted unseen weeks worse and failed the coach's random-season calibration.
                 val byType = rs.groupBy { TrainingType.of(it.metrics.sessionType) }
-                // Hours (and TSS, pro rata) per kind of training; long rides only count their session part.
-                val typeHours = HashMap<TrainingType, Double>()
-                val typeTss = HashMap<TrainingType, Double>()
-                for (r in rs) {
-                    val hrs = r.summary.movingSec / 3600.0
-                    for ((t, x) in TrainingType.hoursByType(TrainingType.of(r.metrics.sessionType), hrs)) {
-                        typeHours[t] = (typeHours[t] ?: 0.0) + x
-                        typeTss[t] = (typeTss[t] ?: 0.0) + if (hrs > 0) r.metrics.tss * x / hrs else 0.0
-                    }
-                }
+                val typeHours = TrainingType.entries.associateWith { t -> byType[t].orEmpty().sumOf { it.summary.movingSec } / 3600.0 }
+                val typeTss = TrainingType.entries.associateWith { t -> byType[t].orEmpty().sumOf { it.metrics.tss } }
+                val undosed = byType[null].orEmpty().sumOf { it.summary.movingSec } / 3600.0
                 windows += Window(
                     d, resp, features, block,
-                    typeHours = TrainingType.entries.associateWith { t -> typeHours[t] ?: 0.0 },
-                    typeTss = TrainingType.entries.associateWith { t -> typeTss[t] ?: 0.0 },
-                    unclassifiedHours = byType[null].orEmpty().sumOf { it.summary.movingSec } / 3600.0,
+                    typeHours = typeHours,
+                    typeTss = typeTss,
+                    unclassifiedHours = undosed,
                 )
             }
             d += STEP_DAYS
@@ -327,8 +340,8 @@ object InsightsAnalyzer {
 
         // --- Return per hour of each kind of training ------------------------------------------------
         // Same blocks, but features are hours of each training type (whole rides, as classified) plus
-        // starting CTL as a control, so each coefficient is "% marker change per extra hour of this
-        // training in a block, the rest of the mix and your starting fitness held fixed".
+        // starting CTL and hours without power as controls, so each coefficient is "% marker change per
+        // extra hour of this training in a block, the rest of the mix and your starting fitness held fixed".
         val typeEffects = run {
             val types = TrainingType.entries.filter { t ->
                 val x = windows.map { it.typeHours.getValue(t) }

@@ -164,7 +164,7 @@ object ResponseModel {
         val firstDay = sorted.first().day
         val lastDay = sorted.last().day
         val types = TrainingType.entries.filter { t ->
-            sorted.sumOf { TrainingType.hoursByType(it.type, it.hours)[t] ?: 0.0 } >= 5.0
+            sorted.filter { it.type == t }.sumOf { it.hours } >= 5.0
         }
         if (types.isEmpty()) return null
 
@@ -243,7 +243,7 @@ object ResponseModel {
             val sameSign = samples.count { (it > 0) == (est > 0) }.toDouble() / samples.size.coerceAtLeast(1)
             TypeResponse(
                 type = t,
-                meanHoursPerWeek = sorted.sumOf { TrainingType.hoursByType(it.type, it.hours)[t] ?: 0.0 } / totalWeeks,
+                meanHoursPerWeek = sorted.filter { it.type == t }.sumOf { it.hours } / totalWeeks,
                 scorePerHourWeek = est,
                 scoreStdErr = se,
                 scoreLow80 = est - 1.2816 * se,
@@ -393,11 +393,9 @@ object ResponseModel {
                 for (r in rides) {
                     val d = (r.day - firstDay).toInt()
                     tss[d] += r.tss; all[d] += r.hours
-                    if (r.type == null) unclassified[d] += r.hours
-                    for ((type, h) in TrainingType.hoursByType(r.type, r.hours)) {
-                        val t = types.indexOf(type)
-                        if (t >= 0) hours[t][d] += h
-                    }
+                    val t = types.indexOf(r.type)
+                    if (t >= 0) hours[t][d] += r.hours
+                    else if (r.type == null) unclassified[d] += r.hours
                 }
                 fun varies(xs: List<Double>) = xs.size >= 10 && sd(xs) > 1e-6
                 val conds = buildList {

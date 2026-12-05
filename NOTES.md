@@ -12,6 +12,22 @@ file paths, test output and error messages exactly as they were; don't paraphras
 - **Rejected approaches:** what was tried and why it was dropped.
 - **Open questions for the owner:**
 
+## 2026-12-05 01:30 UTC — `claude/project-thread-wimv0a` (v0.3.4)
+
+- **Goal (owner):** separate the dose at an intensity from the resulting gain; use submaximal HR kinetics
+  (rate of change of HR) as fitness markers; HR should qualify max efforts ("my max HR for a 20 min effort
+  is not my sprint max").
+- **Done:** `HrKinetics` events (ANALYSIS_VERSION 5), `HrKineticsNorm`, three new submaximal markers, `AllOutCheck`.
+- **Owner's choice on a decision card:** session labels as dose + new HR measures (option C). Evidence on
+  their data (unseen-week skill of `ResponseModel`): session labels +6.1%; zone time unscaled, power rides
+  only +3.8%; zone time + HR zones + fitness scaling −1.2%. Zone-time dose also failed
+  `CoachTest.randomSeasonsRarelyPersonalise`.
+- **HR → power test (rejected):** pooled per-rider HR = b0 + b·P filtered(τ) + drift; best τ 30 s
+  (resid SD 8.6 bpm); 150 train / 69 test rides. Efforts ≥2 min: recall 17/17, precision 54/101;
+  20 s–2 min: recall 354/369, precision 328/507; Z5+ time bias +2.8 min/h (true 2.0); per-ride offset IQR ±20 W.
+- **Tests:** core 216 pass. Next idea offered to the owner: per-ride whole-ride HR-response fit (lag τ and
+  bpm/W on every power ride) as a less noisy kinetics marker.
+
 ## 2026-12-04 19:40 UTC — `claude/project-thread-wimv0a` (v0.3.3)
 
 - **Goal (owner):** the training response report "is finding some correlation, but it should be better";

@@ -15,7 +15,7 @@ object RideAnalyzer {
      * apps and the CLI re-analyse older summaries from their original FIT files.
      *  1 - initial release; 2 - dropouts, sustained max HR, multisport legs, local day, decoupling window.
      */
-    const val ANALYSIS_VERSION = 4 // 3: power spikes (meter glitches) removed; 4: which power meter measured the ride
+    const val ANALYSIS_VERSION = 5 // 3: power spikes (meter glitches) removed; 4: which power meter measured the ride; 5: HR onset/recovery events, HR during best 5 min
 
     private const val WARMUP_SEC = 600
     private const val BLOCK_SEC = 30
@@ -61,6 +61,7 @@ object RideAnalyzer {
             efficiencyFactor = if (np != null && avgHr != null && avgHr > 0) np / avgHr else null,
             decouplingPct = if (p != null && hr != null) decoupling(p, hr) else null,
             hrAtBest20Min = if (p != null && hr != null) hrDuringBest(p, hr, 1200) else null,
+            hrAtBest5Min = if (p != null && hr != null) hrDuringBest(p, hr, 300) else null,
             mmp = p?.let { PowerMath.meanMaxCurve(it) } ?: emptyMap(),
             powerHist = p?.let { PowerMath.histogram(DoubleArray(it.size) { i -> it[i].toDouble() }) } ?: emptyList(),
             powerHist30s = p?.let { PowerMath.histogram(PowerMath.rollingMean(it, 30)) } ?: emptyList(),
@@ -68,6 +69,7 @@ object RideAnalyzer {
             fatigueSegments = fatigueSegments(ride),
             durability = p?.let { durability(it) } ?: emptyList(),
             hrModel = if (p != null && hr != null) hrModel(ride, p, hr) else null,
+            hrEvents = if (p != null && hr != null) HrKinetics.events(s.elapsedSec, p, hr) else emptyList(),
             deviceVo2Max = ride.device.vo2Max,
             deviceFtp = ride.device.ftp,
             deviceWeightKg = ride.device.weightKg,
