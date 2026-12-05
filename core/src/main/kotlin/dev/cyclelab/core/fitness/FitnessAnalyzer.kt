@@ -46,6 +46,8 @@ object FitnessAnalyzer {
         wellness: List<WellnessDay> = emptyList(),
         /** Week plans you adopted, for "planned vs done". */
         plans: List<PlanSnapshot> = emptyList(),
+        /** False = the training-response model's looser tests, for comparison only (see [ResponseModel.analyze]). */
+        strictTests: Boolean = true,
     ): FitnessReport {
         // Ignore impossible user values (0 W FTP, 0 kg) rather than letting them produce NaN/Infinity.
         val settings = rawSettings.copy(
@@ -214,7 +216,8 @@ object FitnessAnalyzer {
             sleepByDay = wellness.mapNotNull { w -> w.sanitised().sleepHours?.let { w.epochDay to it } }.toMap(),
         )
 
-        val responseInput = responseRides(dated, refPower)
+        val refHr = PowerAtHr.reference(dated.map { it.summary })
+        val responseInput = responseRides(dated, refPower, refHr)
         val report = FitnessReport(
             generatedEpochSec = Instant.now().epochSecond,
             current = current,
@@ -246,8 +249,15 @@ object FitnessAnalyzer {
             wellness = ReadinessAnalyzer.report(wellness, endDay - 365, endDay),
             readinessTrend = ReadinessAnalyzer.trend(endDay - 89, endDay, pmc, wellness),
             powerMeters = PowerMeterGuard.analyze(dated, normalizedEfficiencyByRide(dated, pmc.associate { it.epochDay to it.ctl }, adjustIntensity = false)),
-            trainingResponse = ResponseModel.analyze(responseInput, halfLifeDays = ResponseModel.DEFAULT_HALF_LIFE_DAYS),
-            trainingResponseRecent = ResponseModel.recentLook(responseInput),
+            trainingResponse = ResponseModel.analyze(responseInput, halfLifeDays = ResponseModel.DEFAULT_HALF_LIFE_DAYS, strict = strictTests),
+            trainingResponseRecent = ResponseModel.recentLook(responseInput, strict = strictTests),
+            measureTrends = responseInput.flatMap { r ->
+                dev.cyclelab.core.response.Outcome.entries.mapNotNull { o ->
+                    ResponseModel.valueOf(r, o)?.let { MeasurePoint(r.day, o, it, r.setup) }
+                }
+            },
+            powerAtHrReference = refHr,
+            strictTests = strictTests,
             standoutEfforts = StandoutEfforts.find(dated.filter { it.summary.hasPower }.map { StandoutEfforts.Effort(it.summary.id, it.day, it.summary.mmp) }),
         )
         return report.copy(coach = CoachAnalyzer.analyze(report, dated, settings, endDay, wellness, plans))
@@ -475,7 +485,7 @@ object FitnessAnalyzer {
      * Rides as the training-response model sees them: training input, conditions, and each
      * performance measure only where this ride can measure it fairly.
      */
-    fun responseRides(rides: List<DatedRide>, refPower: Double?): List<ResponseRide> = rides.map { r ->
+    fun responseRides(rides: List<DatedRide>, refPower: Double?, refHr: PowerAtHr.Reference? = PowerAtHr.reference(rides.map { it.summary })): List<ResponseRide> = rides.map { r ->
         val s = r.summary
         val m = r.metrics
         val steady = isSteadyAerobic(r)
@@ -495,7 +505,18 @@ object FitnessAnalyzer {
             decouplingPct = if (steady && long) s.decouplingPct else null,
             powerFadeWPerH = if (steady && s.movingSec >= 5400 && (model?.r2 ?: 0.0) >= 0.5) model?.powerFadeWattsPerHour else null,
             zoneHours = if (TrainingType.of(m.sessionType) == null) null else ZoneDose.hours(s, m.thresholds.ftp),
+            powerAtHr = if (s.hasPower) refHr?.let { PowerAtHr.value(s, it) } else null,
+            speedPerHr = speedPerHeartbeat(s),
+            setup = if (s.hasPower) s.powerMeterId ?: "unknown meter" else s.subSport,
         )
+    }
+
+    /** Average speed per heartbeat (km/h per 100 bpm) on an outdoor ride without power, ≥ 20 min and 3 km. */
+    fun speedPerHeartbeat(s: RideSummary): Double? {
+        if (s.hasPower || s.indoor || s.movingSec < 1200) return null
+        val km = s.distanceKm?.takeIf { it >= 3 } ?: return null
+        val hr = s.avgHr?.takeIf { it >= 80 } ?: return null
+        return km / (s.movingSec / 3600.0) / hr * 100
     }
 
     /** The ride as if no power meter had been fitted: it still counts, from heart rate. */
@@ -504,7 +525,7 @@ object FitnessAnalyzer {
         efficiencyFactor = null, decouplingPct = null, hrAtBest20Min = null, hrAtBest5Min = null, mmp = emptyMap(),
         powerHist = emptyList(), powerHist30s = emptyList(), durability = emptyList(), hrModel = null, hrEvents = emptyList(),
         fatigueSegments = s.fatigueSegments.map { it.copy(avgPower = null, normalizedPower = null, wattsPerBeat = null, cumulativeKj = null) },
-        deviceFtp = null,
+        deviceFtp = null, powerMeterId = null, powerMeterName = null, hrPower = null,
     )
 
     /** HR this ride's model predicts at [refPower] after 1 h, at the ride's own temperature. */

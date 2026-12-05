@@ -86,7 +86,7 @@ class ResponseReportTest {
 
     @Test fun html_isSelfContainedAndEscaped() {
         val r = assertNotNull(ResponseReportBuilder.build(season(40)))
-        val html = ResponseReportHtml.render(r.copy(verdict = "Tempo <b>&</b> \"you\""), generatedDay = 20_000)
+        val html = ResponseReportHtml.render(r.copy(lede = "Tempo <b>&</b> \"you\""), generatedDay = 20_000)
         assertTrue(html.startsWith("<!doctype html>") && html.trimEnd().endsWith("</html>"))
         assertTrue("Tempo &lt;b&gt;&amp;&lt;/b&gt; &quot;you&quot;" in html)
         assertFalse("<script" in html, "no scripts")

@@ -40,6 +40,38 @@ data class ResponseReport(
     val recentModel: ResponseModelReport? = null,
     /** Next-morning HRV / resting HR after each session type; null without enough wellness data. */
     val recovery: RecoveryCost? = null,
+    /** Short plain-language summary under the title. */
+    val lede: String = verdict,
+    /** Numbered findings, plain language, most useful first. */
+    val findings: List<Finding> = emptyList(),
+    /** Hours per 4-week block in each power zone (and without power), for the training chart. */
+    val zoneBlocks: List<ZoneBlock> = emptyList(),
+    /** Each fitness measure over time, adjusted to one setup, for the small charts. */
+    val trends: List<MeasureTrend> = emptyList(),
+    /** False when the looser tests were used (comparison only). */
+    val strict: Boolean = true,
+    /** Share of hours with power, 0..1. */
+    val powerShare: Double = 0.0,
+)
+
+data class Finding(val title: String, val body: String)
+
+/** One 4-week block of training: hours in [ZoneBlock.ZONES] order, then hours without power. */
+data class ZoneBlock(val startDay: Long, val hours: List<Double>, val noPowerHours: Double) {
+    companion object {
+        /** Coggan zones grouped like the model's dose: Z1-2, Z3, Z4, Z5, Z6-7. */
+        val ZONES = listOf("Aerobic", "Tempo", "Threshold", "VO2max", "Anaerobic")
+    }
+}
+
+/** One measure's per-ride values (adjusted to the main setup) and its 28-day rolling median. */
+data class MeasureTrend(
+    val title: String,
+    val unit: String,
+    val higherIsBetter: Boolean,
+    val points: List<Pair<Long, Double>>,
+    val rolling: List<Pair<Long, Double>>,
+    val note: String,
 )
 
 data class MarkerSection(
@@ -83,7 +115,7 @@ data class TrustNote(val level: TrustLevel, val title: String, val detail: Strin
 object ResponseReportBuilder {
     private const val STEP_DAYS = 7
 
-    fun build(r: FitnessReport): ResponseReport? {
+    fun build(r: FitnessReport, strict: Boolean = r.strictTests): ResponseReport? {
         val rides = r.rides.filter { !it.excluded }.sortedBy { it.epochDay }
         if (rides.isEmpty()) return null
         val first = rides.first().epochDay
@@ -92,7 +124,10 @@ object ResponseReportBuilder {
         // does: chart only estimates backed by genuine hard efforts when there are any.
         val confident = r.cpHistory.filter { it.confident && it.eftp > 0 }
         val eftp = (confident.takeIf { it.size >= 2 } ?: r.cpHistory.filter { it.eftp > 0 }).map { it.epochDay to it.eftp }
-        val markers = r.insights.markers.map(::section)
+        val markers = r.insights.markers.map { section(it, strict) }
+        val trends = ReportTrends.trends(r)
+        val findings = ReportFindings.findings(r, markers, trends, strict)
+        val hoursAll = rides.sumOf { it.movingMin }
 
         return ResponseReport(
             firstDay = first, lastDay = last, rides = rides.size,
@@ -102,6 +137,12 @@ object ResponseReportBuilder {
             eftpStart = eftp.firstOrNull()?.second, eftpNow = eftp.lastOrNull()?.second,
             eftpSeries = eftp,
             verdict = verdict(markers),
+            lede = ReportFindings.lede(findings, r, strict),
+            findings = findings,
+            zoneBlocks = ReportTrends.zoneBlocks(rides),
+            trends = trends,
+            strict = strict,
+            powerShare = if (hoursAll > 0) rides.filter { it.normalizedPower != null && !it.powerIgnored }.sumOf { it.movingMin } / hoursAll else 0.0,
             markers = markers,
             trust = trust(r, markers),
             recovery = r.wellness?.let { w -> RecoveryCostAnalyzer.analyze(rides, w.hrv, w.restingHr) },
@@ -122,7 +163,7 @@ object ResponseReportBuilder {
         )
     }
 
-    private fun section(m: MarkerInsight): MarkerSection {
+    private fun section(m: MarkerInsight, strict: Boolean = true): MarkerSection {
         val nEff = max(3, m.windows * STEP_DAYS / m.horizonDays)
         val tested = max(1, m.correlations.size)
         val cors = m.correlations.map { c ->
@@ -131,15 +172,23 @@ object ResponseReportBuilder {
                 val t = abs(c.spearman) * sqrt(df / (1 - c.spearman * c.spearman).coerceAtLeast(1e-12))
                 InsightsAnalyzer.twoSidedP(t, df)
             }
-            CorrelationRow(c.feature, c.spearman, p, (p * tested).coerceAtMost(1.0), c.responseTopThirdPct, c.responseBottomThirdPct, c.significant)
+            // Looser tests: p before the correction for testing every feature.
+            CorrelationRow(c.feature, c.spearman, p, (p * tested).coerceAtMost(1.0), c.responseTopThirdPct, c.responseBottomThirdPct,
+                if (strict) c.significant else p < 0.05)
         }
         return MarkerSection(
             name = m.marker, description = m.description, horizonDays = m.horizonDays,
             blocks = m.windows, independentBlocks = nEff, baselinePct = m.baselineResponsePct,
-            typeEffects = m.typeEffects.map { TypeRow(it.type.label, it.perHourPct, 1.96 * it.stdErrPct, it.meanHoursPerBlock, it.evidence) },
+            typeEffects = m.typeEffects.map {
+                val ev = if (strict) it.evidence else {
+                    val t = if (it.stdErrPct > 0) abs(it.perHourPct) / it.stdErrPct else 0.0
+                    when { t >= 1.96 -> Evidence.CLEAR; t >= 1.645 -> Evidence.POSSIBLE; else -> Evidence.UNCLEAR }
+                }
+                TypeRow(it.type.label, it.perHourPct, 1.96 * it.stdErrPct, it.meanHoursPerBlock, ev)
+            },
             correlations = cors, featuresTested = tested,
             best = m.bestBlocks.firstOrNull(), worst = m.worstBlocks.firstOrNull(),
-            madeByHardEfforts = m.madeByHardEfforts,
+            madeByHardEfforts = strict && m.madeByHardEfforts,
         )
     }
 

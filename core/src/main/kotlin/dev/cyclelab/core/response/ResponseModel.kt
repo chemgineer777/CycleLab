@@ -41,6 +41,16 @@ data class ResponseRide(
      * training dose instead of the whole ride under [type].
      */
     val zoneHours: Map<TrainingType, Double>? = null,
+    /** Power at the rider's reference heart rate on this ride, W ([dev.cyclelab.core.fitness.PowerAtHr]). Higher is better. */
+    val powerAtHr: Double? = null,
+    /** On a ride without power: average speed per heartbeat, km/h per 100 bpm. Higher is better. */
+    val speedPerHr: Double? = null,
+    /**
+     * What the ride was measured with: the power meter on rides with power, the kind of ride (Garmin
+     * sub-sport) on rides without. Each setup gets its own baseline in every measure, so a meter that
+     * reads differently, or a bike that fits differently, isn't mistaken for a change in fitness.
+     */
+    val setup: String? = null,
 ) {
     /** The training dose, in aerobic-equivalent hours per slot; null for rides without power. */
     fun dose(): Map<TrainingType, Double>? =
@@ -57,7 +67,24 @@ enum class Outcome(val label: String, val unit: String, val higherIsBetter: Bool
     HR_AT_POWER("Heart rate at reference power", "bpm", false),
     DECOUPLING("Aerobic drift (decoupling)", "%", false),
     POWER_FADE("Power fade on long rides", "W/h", false),
+    POWER_AT_HR("Power at a fixed heart rate", "W", true),
+    SPEED_PER_HR("Speed per heartbeat (rides without power)", "km/h per 100 bpm", true),
 }
+
+/** How one setup (power meter or kind of ride) reads against the most-used one, on one measure. */
+@Serializable
+data class SetupOffset(
+    val outcome: Outcome,
+    val setup: String,
+    /** The most-used setup for this measure, which the offset is relative to. */
+    val reference: String,
+    /** Rides on this setup that measure it. */
+    val rides: Int,
+    /** This setup's value minus the reference's, for the same fitness and conditions, in the measure's units. */
+    val offset: Double,
+    /** [offset] as a percentage of the measure's typical value. */
+    val offsetPct: Double?,
+)
 
 /** Effect of one extra hour per week of a kind of training, sustained for ~6 weeks. */
 @Serializable
@@ -134,6 +161,8 @@ data class ResponseModelReport(
     val notes: List<String>,
     /** Every pair of kinds of training, hour for hour (see [TypeContrast]). */
     val contrasts: List<TypeContrast> = emptyList(),
+    /** Each power meter or kind of ride against the most-used one (its own baseline in the model). */
+    val setupOffsets: List<SetupOffset> = emptyList(),
 ) {
     /** Effects are only worth showing when the model beat the baseline on weeks it hadn't seen. */
     val trustworthy: Boolean get() = (validation?.skill ?: 0.0) > 0.0 && (validation?.folds ?: 0) >= 3
@@ -202,6 +231,14 @@ object ResponseModel {
      */
     const val DEFAULT_HALF_LIFE_DAYS = 365.0
 
+    /**
+     * Measures the model uses. Speed per heartbeat on rides without power is left out (it's still
+     * charted): on the owner's 5 years it carried no training signal on its own (unseen-week skill
+     * -0.1%, -0.9% without mountain biking) and diluted the rest (+9.8% -> +7.9%). Power at a fixed
+     * HR kept the skill (+9.8%) on 468 more rides.
+     */
+    val DEFAULT_MEASURES: Set<Outcome> = Outcome.entries.toSet() - Outcome.SPEED_PER_HR
+
     /** Length of the "last 12 months" second look. */
     const val RECENT_DAYS = 365
 
@@ -211,14 +248,22 @@ object ResponseModel {
      * raises the chance of a fluke (with both shown, 15-17% of random seasons graded something), so
      * its findings are capped at an early sign. Null with less than 2 years of history.
      */
-    fun recentLook(rides: List<ResponseRide>): ResponseModelReport? {
+    fun recentLook(rides: List<ResponseRide>, measures: Set<Outcome> = DEFAULT_MEASURES, strict: Boolean = true): ResponseModelReport? {
         if (rides.isEmpty()) return null
         val last = rides.maxOf { it.day }
         if (last - rides.minOf { it.day } < 2 * RECENT_DAYS) return null
-        return analyze(rides.filter { it.day >= last - RECENT_DAYS - LEVEL_TO }, maxEvidence = Evidence.LEANING)
+        return analyze(rides.filter { it.day >= last - RECENT_DAYS - LEVEL_TO }, maxEvidence = Evidence.LEANING, measures = measures, strict = strict)
     }
 
     private fun cap(max: Evidence, e: Evidence): Evidence = if (e.ordinal < max.ordinal) max else e
+
+    /** The looser grading (see `strict` on [analyze]): bootstrap interval only. */
+    private fun looseGrade(t: Double, sameSign: Double): Evidence = when {
+        t >= 1.96 && sameSign >= 0.95 -> Evidence.CLEAR
+        t >= 1.645 && sameSign >= 0.9 -> Evidence.POSSIBLE
+        t >= 1.28 -> Evidence.LEANING
+        else -> Evidence.UNCLEAR
+    }
     /** Below this unseen-week skill the model is doing worse than ignoring training, and shows nothing. */
     private const val MIN_SKILL = -0.03
     private const val BLOCK_DAYS = 28
@@ -244,7 +289,17 @@ object ResponseModel {
         validateFromDay: Long? = null,
         /** Strongest grade this analysis may give (a second look at the same data is capped at an early sign). */
         maxEvidence: Evidence = Evidence.CLEAR,
+        /** The measures of fitness to use ([DEFAULT_MEASURES]). */
+        measures: Set<Outcome> = DEFAULT_MEASURES,
+        /**
+         * False = the looser tests, for comparison only: uncertainty from the bootstrap alone (no
+         * shifted-calendar placebo), no correction for testing several kinds at once, no unseen-week
+         * gate, and a 90% interval clear of zero counts as "possible" (95% as "clear"), as in a typical
+         * correlation report. With drifting form this grades far more random seasons.
+         */
+        strict: Boolean = true,
     ): ResponseModelReport? {
+        val measureList = Outcome.entries.filter { it in measures }
         val hl = halfLifeDays
         val sorted = rides.sortedBy { it.day }
         if (sorted.size < MIN_RIDES || sorted.last().day - sorted.first().day < MIN_SPAN_DAYS) return null
@@ -258,13 +313,24 @@ object ResponseModel {
         val design = Design.build(sorted, types, firstDay, lastDay)
         // Only rides with a full training window and a "before" level behind them are used.
         val usable = sorted.indices.filter { sorted[it].day >= firstDay + LEVEL_TO }
-        val rowsAll = Outcome.entries.associateWith { o -> design.rows(sorted, o) }
-        val outcomes = Outcome.entries.filter { o -> usable.count { rowsAll.getValue(o)[it] != null } >= MIN_OUTCOME_RIDES }
+        // Each power meter / kind of ride with enough rides gets its own baseline (fixed effect).
+        val setups = measureList.associateWith { o -> setupColumns(sorted, usable, o) }
+        var offsets: Map<Outcome, Map<String, Double>> = emptyMap()
+        fun rowsOf(d: Design, o: Outcome) = d.rows(sorted, o, setups.getValue(o), offsets[o].orEmpty())
+        val rowsAll = measureList.associateWith { o -> rowsOf(design, o) }
+        val outcomes = measureList.filter { o -> usable.count { rowsAll.getValue(o)[it] != null } >= MIN_OUTCOME_RIDES }
         if (outcomes.isEmpty()) return null
-        val rows = outcomes.associateWith { rowsAll.getValue(it) }
+        var rows = outcomes.associateWith { rowsAll.getValue(it) }
         val nT = types.size
 
-        val fit = fitAll(sorted, rows, usable, types, prior, hl = hl) ?: return null
+        var fit = fitAll(sorted, rows, usable, types, prior, hl = hl) ?: return null
+        if (outcomes.any { setups.getValue(it).isNotEmpty() }) {
+            // The "earlier level" mixes rides from different setups; take each setup's offset out of it
+            // (from a first fit), then fit again. The setup columns stay in, so what's left is ~0.
+            offsets = outcomes.associateWith { o -> setupCoefs(fit, o, setups.getValue(o)) }
+            rows = outcomes.associateWith { rowsOf(design, it) }
+            fit = fitAll(sorted, rows, usable, types, prior, hl = hl) ?: return null
+        }
 
         // ---- Block bootstrap: resample 4-week blocks, because neighbouring weeks are linked ---------
         val blocks = usable.groupBy { (sorted[it].day - firstDay) / BOOT_BLOCK_DAYS }.values.toList()
@@ -288,7 +354,7 @@ object ResponseModel {
             else List(PLACEBO_MAX) { allShifts[it * allShifts.size / PLACEBO_MAX] }
         val placebo = shifts.mapNotNull { k ->
             val d = design.shifted(k)
-            val pr = outcomes.associateWith { o -> d.rows(sorted, o) }
+            val pr = outcomes.associateWith { o -> rowsOf(d, o) }
             fitAll(sorted, pr, usable, types, prior, scales = fit.scales, hl = hl)?.composite
         }
         val nullSd = DoubleArray(nT) { i -> if (placebo.size >= 10) sqrt(placebo.sumOf { it[i] * it[i] } / placebo.size) else Double.NaN }
@@ -322,7 +388,7 @@ object ResponseModel {
             val est = fit.composite[i]
             val samples = draws.map { it[i] }.sorted()
             // Uncertainty: the larger of the bootstrap and placebo spreads.
-            val se = maxOf(sd(samples), nullSd[i].takeIf { !it.isNaN() } ?: 0.0)
+            val se = if (strict) maxOf(sd(samples), nullSd[i].takeIf { !it.isNaN() } ?: 0.0) else sd(samples)
             val pFamily = familyP(i)
             val perOutcome = outcomes.associateWith { o -> fit.coef.getValue(o)[i] }
             val tStat = if (se > 0) abs(est) / se else 0.0
@@ -338,7 +404,7 @@ object ResponseModel {
                 perOutcome = perOutcome,
                 efficiencyPctPerHourWeek = perOutcome[Outcome.EFFICIENCY]?.let { e -> meanEf?.let { e / it * 100 } },
                 contribution12w = est * (fNow[i] - fThen[i]),
-                evidence = cap(maxEvidence, when {
+                evidence = cap(maxEvidence, if (!strict) looseGrade(tStat, sameSign) else when {
                     skillBad -> Evidence.UNCLEAR
                     skillOk && tStat >= 2.5 && sameSign >= 0.95 && pFamily <= MAX_PLACEBO_P -> Evidence.CLEAR
                     tStat >= 1.5 && sameSign >= 0.85 && pFamily <= MAX_PLACEBO_P -> Evidence.POSSIBLE
@@ -357,7 +423,7 @@ object ResponseModel {
             val diff = fit.composite[i] - fit.composite[j]
             val samples = draws.map { it[i] - it[j] }
             val nsd = pairNullSd[k]
-            val se = maxOf(sd(samples), nsd.takeIf { !it.isNaN() } ?: 0.0)
+            val se = if (strict) maxOf(sd(samples), nsd.takeIf { !it.isNaN() } ?: 0.0) else sd(samples)
             val tStat = if (se > 0) abs(diff) / se else 0.0
             val sameSign = samples.count { (it > 0) == (diff > 0) }.toDouble() / samples.size.coerceAtLeast(1)
             val pFamily = if (placebo.size < 10 || pairNullSd.any { it.isNaN() || it <= 0 }) 1.0 else {
@@ -369,7 +435,7 @@ object ResponseModel {
                 better = if (diff >= 0) types[i] else types[j],
                 worse = if (diff >= 0) types[j] else types[i],
                 scorePerHourWeek = abs(diff), scoreStdErr = se, placeboP = pFamily,
-                evidence = cap(maxEvidence, when {
+                evidence = cap(maxEvidence, if (!strict) looseGrade(tStat, sameSign) else when {
                     skillBad -> Evidence.UNCLEAR
                     skillOk && tStat >= 2.5 && sameSign >= 0.95 && pFamily <= MAX_PLACEBO_P -> Evidence.CLEAR
                     tStat >= 1.5 && sameSign >= 0.85 && pFamily <= MAX_PLACEBO_P -> Evidence.POSSIBLE
@@ -385,11 +451,13 @@ object ResponseModel {
         val change = if (recent.size >= 3 && earlier.size >= 3) recent.average() - earlier.average() else null
 
         val notes = buildList {
+            if (!strict) add("Looser tests: ranges from the bootstrap alone, with no shifted-calendar check and no correction for testing several kinds of training at once. Expect some of these to be chance.")
             if (validation == null || validation.folds < MIN_FOLDS) add("Not enough history yet to test the model on weeks it hasn't seen.")
             else if (skillBad) add("Knowing your training mix doesn't predict unseen weeks better than ignoring it, so the effects below are not reliable.")
             else if (!skillOk) add("Knowing your training mix predicts unseen weeks about as well as ignoring it, so no effect is marked clear yet.")
             add("Effects are associations in your own history, adjusted for temperature, indoor riding, intensity, duration, climbing, fatigue going in and your earlier level. They are not proof of cause.")
-            if (outcomes.size < Outcome.entries.size) add("Not measured often enough to use: ${(Outcome.entries - outcomes.toSet()).joinToString { it.label.lowercase() }}.")
+            if (outcomes.any { setups.getValue(it).isNotEmpty() }) add("Each power meter, and each kind of ride without power, is measured against its own baseline, so a meter that reads differently or a bike that fits differently isn't mistaken for a change in fitness.")
+            if (outcomes.size < measureList.size) add("Not measured often enough to use: ${(measureList - outcomes.toSet()).joinToString { it.label.lowercase() }}.")
         }
         return ResponseModelReport(
             rides = usable.size,
@@ -401,7 +469,44 @@ object ResponseModel {
             scoreChange12w = change,
             notes = notes,
             contrasts = contrasts,
+            setupOffsets = outcomes.flatMap { o ->
+                val cols = setups.getValue(o)
+                if (cols.isEmpty()) return@flatMap emptyList()
+                val have = usable.filter { valueOf(sorted[it], o) != null }
+                val ref = refSetup(sorted, have, o)
+                val typical = have.map { valueOf(sorted[it], o)!! }.average()
+                val total = (offsets[o].orEmpty()).toMutableMap()
+                setupCoefs(fit, o, cols).forEach { (k, v) -> total[k] = (total[k] ?: 0.0) + v }
+                cols.map { c ->
+                    val off = total[c] ?: 0.0
+                    SetupOffset(o, c, ref, have.count { setupOf(sorted[it]) == c }, off,
+                        if (o.unit == "%" || abs(typical) < 1e-9) null else off / abs(typical) * 100)
+                }
+            },
         )
+    }
+
+    /** Minimum rides measuring an outcome before a setup gets its own baseline. */
+    private const val MIN_SETUP_RIDES = 10
+
+    private fun setupOf(r: ResponseRide) = r.setup ?: "?"
+
+    private fun refSetup(rides: List<ResponseRide>, have: List<Int>, o: Outcome): String =
+        have.groupingBy { setupOf(rides[it]) }.eachCount().maxByOrNull { it.value }?.key ?: "?"
+
+    /** Setups (other than the most-used) with enough rides measuring [o] to get their own baseline. */
+    private fun setupColumns(rides: List<ResponseRide>, usable: List<Int>, o: Outcome): List<String> {
+        val have = usable.filter { valueOf(rides[it], o) != null }
+        if (have.isEmpty()) return emptyList()
+        val counts = have.groupingBy { setupOf(rides[it]) }.eachCount()
+        val ref = refSetup(rides, have, o)
+        return counts.filter { it.key != ref && it.value >= MIN_SETUP_RIDES }.keys.sorted()
+    }
+
+    /** The fitted setup offsets for [o]: they are the last columns of its rows. */
+    private fun setupCoefs(fit: Fit, o: Outcome, cols: List<String>): Map<String, Double> {
+        val b = fit.coef[o] ?: return emptyMap()
+        return cols.mapIndexed { k, c -> c to b[b.size - cols.size + k] }.toMap()
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -411,6 +516,8 @@ object ResponseModel {
         Outcome.HR_AT_POWER -> r.hrAtRefPower
         Outcome.DECOUPLING -> r.decouplingPct?.takeIf { abs(it) < 30 }
         Outcome.POWER_FADE -> r.powerFadeWPerH?.takeIf { abs(it) < 150 }
+        Outcome.POWER_AT_HR -> r.powerAtHr?.takeIf { it in 30.0..600.0 }
+        Outcome.SPEED_PER_HR -> r.speedPerHr?.takeIf { it in 3.0..40.0 }
     }
 
     /**
@@ -494,8 +601,14 @@ object ResponseModel {
          * The earlier level (this measure's average over days 43-70 before) carries everything that
          * happened before the training window, including slow drifts the training can't explain.
          */
-        fun rows(rides: List<ResponseRide>, o: Outcome): Array<DoubleArray?> {
-            val vals = rides.map { valueOf(it, o) }
+        fun rows(
+            rides: List<ResponseRide>, o: Outcome,
+            /** Setups with their own baseline: one 0/1 column each, after the conditions. */
+            setups: List<String> = emptyList(),
+            /** Each setup's offset, taken out of the earlier level so it compares like with like. */
+            offsets: Map<String, Double> = emptyMap(),
+        ): Array<DoubleArray?> {
+            val vals = rides.map { r -> valueOf(r, o)?.let { it - (offsets[setupOf(r)] ?: 0.0) } }
             var lo = 0; var hi = 0; var sum = 0.0; var cnt = 0
             return Array(rides.size) { i ->
                 val d = rides[i].day
@@ -504,7 +617,8 @@ object ResponseModel {
                 while (lo < hi && rides[lo].day < d - LEVEL_TO) { vals[lo]?.let { sum -= it; cnt-- }; lo++ }
                 val y = vals[i]
                 if (y == null || cnt < 2) null
-                else trainingAt(d) + doubleArrayOf(fatigueAt(d), olderVolumeAt(d), sum / cnt, unclassifiedAt(d)) + conditions(rides[i])
+                else trainingAt(d) + doubleArrayOf(fatigueAt(d), olderVolumeAt(d), sum / cnt, unclassifiedAt(d)) + conditions(rides[i]) +
+                    DoubleArray(setups.size) { k -> if (setupOf(rides[i]) == setups[k]) 1.0 else 0.0 }
             }
         }
 

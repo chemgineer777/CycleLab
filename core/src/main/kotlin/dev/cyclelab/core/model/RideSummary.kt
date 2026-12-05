@@ -73,7 +73,28 @@ data class RideSummary(
     /** Power meter / smart trainer that measured power (maker + serial), when the file says. */
     val powerMeterId: String? = null,
     val powerMeterName: String? = null,
+    /**
+     * Power against heart rate on this ride (ANALYSIS_VERSION 6): 60 s smoothed power and HR after the
+     * first 10 minutes, in 2-bpm HR bins. Lets "power at a fixed heart rate" be read on any ride with
+     * power and HR, at a reference HR chosen across the whole history (threshold-independent).
+     */
+    val hrPower: HrPowerProfile? = null,
 )
+
+/**
+ * Seconds and mean power in consecutive 2-bpm heart-rate bins from [fromBpm] (compact: two short
+ * integer lists, ~0.3 KB a ride in JSON).
+ */
+@Serializable
+data class HrPowerProfile(val fromBpm: Int, val seconds: List<Int>, val watts: List<Int>) {
+    fun bins(): List<HrPowerBin> = seconds.indices.filter { seconds[it] > 0 }
+        .map { i -> HrPowerBin(fromBpm + 2 * i, seconds[i], watts[i].toDouble(), fromBpm + 2 * i + 1.0) }
+}
+
+/** One bin of [HrPowerProfile]: seconds there, mean power and the bin's centre HR. */
+data class HrPowerBin(val hrLow: Int, val seconds: Int, val meanPower: Double, val meanHr: Double)
+
+val RideSummary.hrPowerBins: List<HrPowerBin> get() = hrPower?.bins().orEmpty()
 
 /** A slice of the ride, used to show how output and HR evolve as you tire. */
 @Serializable
