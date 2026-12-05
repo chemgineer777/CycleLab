@@ -33,7 +33,7 @@ file paths, test output and error messages exactly as they were; don't paraphras
   project file `experiments/hard-effort-dose-2026-12-05.patch` (adds `RideSummary.sustainedPowerSec`,
   ANALYSIS_VERSION 6, `Dose.HARD_EFFORTS`).
 - **Effect on the owner's coach:** in the project's private memory (not here: public repo).
-- **Tests:** core 219 pass (`./gradlew :core:test`, ~5 min; calibration ~1 min of it).
+- **Tests:** core 219 pass (`./gradlew :core:test`, ~5 min; calibration ~1 min of it); full app suite 208 pass. APK v0.3.5 signed `bd711c3e…63d27b` → `releases/cyclelab-v0.3.5-debug.apk`.
 - **Open:** single-type effects stay biased when training follows form (≤20% false grades in sims); fixes
   would be a weekly-decision model or the randomised-block coach. Delayed-response kernel, meter fixed effects
   and IF-as-mediator (review §6) not done.

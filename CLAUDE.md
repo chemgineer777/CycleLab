@@ -191,13 +191,13 @@ Key files:
 
 | Command | What |
 |---|---|
-| `./gradlew :core:test` | 216 engine tests (known-truth physiology, FIT edge cases, scale, sync vs fake server, exclusion, readiness, plans, power meters, training response) |
-| `./gradlew :app:testDebugUnitTest -ProboDir=<dir>` | 206 app tests (screens, flows, sync worker, storage, re-analysis) |
+| `./gradlew :core:test` | 219 engine tests (~5 min) (known-truth physiology, FIT edge cases, scale, sync vs fake server, exclusion, readiness, plans, power meters, training response) |
+| `./gradlew :app:testDebugUnitTest -ProboDir=<dir>` | 208 app tests (~6 min) (screens, flows, sync worker, storage, re-analysis) |
 | `tools/fake-icu/e2e.sh` | CLI sync end-to-end against a Python fake intervals.icu |
 | `./gradlew :app:assembleDebug` | `app/build/outputs/apk/debug/app-debug.apk` |
 | `./gradlew :cli:installDist` | `cli/build/install/cyclelab/bin/cyclelab` |
 
-Status: core 216 tests, app 206 tests (v0.3.2; at v0.3.3/v0.3.4 only `ReportFlowTest` was re-run), all passing in isolation. Flow tests record messages through `AppTasks.onPost` (as they are posted), which fixed the old
+Status: core 219 tests, app 208 tests (v0.3.5, full suites), all passing. Flow tests record messages through `AppTasks.onPost` (as they are posted), which fixed the old
 flakes where the UI consumed a snackbar message before the tests' collector saw it.
 `ScalePerformanceTest` now times the fastest of 5 runs after a full warm-up; `analyze` is ~90–130 ms for
 1,500 rides and linear (ratio ~2.4) since the "what worked" window loop and rolling median stopped
