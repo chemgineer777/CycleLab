@@ -213,6 +213,7 @@ object FitnessAnalyzer {
             sleepByDay = wellness.mapNotNull { w -> w.sanitised().sleepHours?.let { w.epochDay to it } }.toMap(),
         )
 
+        val responseInput = responseRides(dated, refPower)
         val report = FitnessReport(
             generatedEpochSec = Instant.now().epochSecond,
             current = current,
@@ -244,7 +245,8 @@ object FitnessAnalyzer {
             wellness = ReadinessAnalyzer.report(wellness, endDay - 365, endDay),
             readinessTrend = ReadinessAnalyzer.trend(endDay - 89, endDay, pmc, wellness),
             powerMeters = PowerMeterGuard.analyze(dated, normalizedEfficiencyByRide(dated, pmc.associate { it.epochDay to it.ctl }, adjustIntensity = false)),
-            trainingResponse = ResponseModel.analyze(responseRides(dated, refPower)),
+            trainingResponse = ResponseModel.analyze(responseInput, halfLifeDays = ResponseModel.DEFAULT_HALF_LIFE_DAYS),
+            trainingResponseRecent = ResponseModel.recentLook(responseInput),
             standoutEfforts = StandoutEfforts.find(dated.filter { it.summary.hasPower }.map { StandoutEfforts.Effort(it.summary.id, it.day, it.summary.mmp) }),
         )
         return report.copy(coach = CoachAnalyzer.analyze(report, dated, settings, endDay, wellness, plans))

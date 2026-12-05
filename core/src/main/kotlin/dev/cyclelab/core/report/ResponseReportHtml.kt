@@ -46,7 +46,7 @@ object ResponseReportHtml {
 
         // ---- Each marker -----------------------------------------------------------------------
         r.markers.forEach { m -> marker(m) }
-        model(r.model)
+        model(r.model, r.recentModel)
 
         r.recovery?.let { recovery(it) }
 
@@ -77,7 +77,7 @@ object ResponseReportHtml {
             append("<p class=empty>Not enough blocks yet. This needs at least 8, which is about 3 months of rides with this marker.</p></section>")
             return
         }
-        val leads = m.typeEffects.filter { it.evidence != Evidence.UNCLEAR }
+        val leads = m.typeEffects.filter { it.evidence.graded }
         val passing = m.correlations.filter { it.significant }
         if (m.madeByHardEfforts) {
             // The intervals produce this number, so it can't say which training worked: trend only.
@@ -109,7 +109,7 @@ object ResponseReportHtml {
             append("<div class=forest>")
             m.typeEffects.sortedByDescending { it.perHourPct }.forEach { t ->
                 val lo = pos(t.perHourPct - t.ci95, scale); val hi = pos(t.perHourPct + t.ci95, scale); val c = pos(t.perHourPct, scale)
-                val cls = when { t.evidence == Evidence.UNCLEAR -> "unc"; t.perHourPct >= 0 -> "pos"; else -> "neg" }
+                val cls = when { !t.evidence.graded -> "unc"; t.perHourPct >= 0 -> "pos"; else -> "neg" }
                 append("<div class=frow><span class=fl>${esc(t.label)}<small>${esc(Num.fixed(t.hoursPerBlock, 1))} h per block</small></span>")
                 append("<span class=\"ftrack $cls\"><i class=zero></i><i class=ci style=\"left:${pc(lo)};width:${pc(hi - lo)}\"></i><i class=dot style=\"left:${pc(c)}\"></i></span>")
                 append("<span class=fv>${esc(Num.signed(t.perHourPct, 1))}%<small>±${esc(Num.fixed(t.ci95, 1))}</small></span>")
@@ -155,26 +155,51 @@ object ResponseReportHtml {
      * Brief unless it found something: a finding gets the chart and per-measure table; "nothing
      * stands out" is one sentence, with the numbers folded away for anyone who wants them.
      */
-    private fun StringBuilder.model(m: ResponseModelReport?) {
+    private fun StringBuilder.model(m: ResponseModelReport?, recent: ResponseModelReport? = null) {
         append("<section class=band id=model><h2>What the model learned</h2>")
         if (m == null) {
             append("<p class=empty>Not enough history yet: it needs about 5 months and 60 or more rides with power and heart rate.</p></section>")
             return
         }
-        val found = m.responses.filter { it.evidence != Evidence.UNCLEAR }
+        val found = m.responses.filter { it.evidence.graded }
+        val early = m.responses.filter { it.evidence == Evidence.LEANING }
         if (found.isEmpty()) {
-            append("<p class=nothing>Nothing stands out yet. Across ${m.rides} rides, no kind of training came before better rides (efficiency, heart rate at the same power, drift) by more than chance would give. For one rider this usually takes 2 to 3 years of varied training.</p>")
+            append("<p class=nothing>Nothing clear yet. Across ${m.rides} rides, no kind of training came before better rides (efficiency, heart rate at the same power, drift) by more than chance would give. For one rider this usually takes 2 to 3 years of varied training.</p>")
+            earlySigns(early, "across your history")
+            recentLook(recent)
             append("<details><summary>Show the numbers anyway</summary>")
             modelNumbers(m, m.responses)
             append("</details></section>")
             return
         }
         append("<p class=sub>Ride by ride: which training in the previous 6 weeks came before better rides, judged by higher efficiency, lower heart rate at the same power, less drift and less power fade, after allowing for heat, indoor riding, intensity, ride length, climbing and how tired you were.</p>")
-        modelNumbers(m, found)
-        val rest = m.responses - found.toSet()
+        modelNumbers(m, found + early)
+        val rest = m.responses - found.toSet() - early.toSet()
         if (rest.isNotEmpty()) append("<p class=sub>No clear effect yet from: ${esc(rest.joinToString { it.type.label.lowercase() })}.</p>")
         m.notes.filter { "not proof" !in it }.forEach { append("<p class=sub>${esc(it)}</p>") }
+        recentLook(recent)
         append("</section>")
+    }
+
+    /** Early signs: shown so the rider sees what the data leans toward, labelled as not yet clear of chance. */
+    private fun StringBuilder.earlySigns(rows: List<dev.cyclelab.core.response.TypeResponse>, where: String) {
+        val up = rows.filter { it.scorePerHourWeek > 0 }
+        val down = rows.filter { it.scorePerHourWeek < 0 }
+        if (up.isEmpty() && down.isEmpty()) return
+        append("<p class=early><span class=\"ev leaning\">Early sign</span> ")
+        fun names(l: List<dev.cyclelab.core.response.TypeResponse>) = l.mapIndexed { i, t -> if (i == 0) t.type.label else t.type.label.lowercase() }.joinToString(" and ")
+        if (up.isNotEmpty()) append("${esc(names(up))} went with better rides $where. ")
+        if (down.isNotEmpty()) append("${esc(names(down))} went with slightly worse ones. ")
+        append("Not clear of chance yet, so the coach doesn't change your plan for ${if (rows.size == 1) "it" else "them"}.</p>")
+    }
+
+    /** The last 12 months on their own: a second look, so early signs at most. */
+    private fun StringBuilder.recentLook(r: ResponseModelReport?) {
+        if (r == null) return
+        append("<h3>Last 12 months only</h3>")
+        val early = r.responses.filter { it.evidence == Evidence.LEANING }
+        if (early.isEmpty()) append("<p class=sub>Nothing stands out in your last 12 months on their own either (${r.rides} rides).</p>")
+        else earlySigns(early, "in the last 12 months (${r.rides} rides)")
     }
 
     private fun StringBuilder.modelNumbers(m: ResponseModelReport, rows: List<dev.cyclelab.core.response.TypeResponse>) {
@@ -192,7 +217,7 @@ object ResponseReportHtml {
         rows.forEach { t ->
             val ci = 1.96 * t.scoreStdErr
             val lo = pos(t.scorePerHourWeek - ci, scale); val hi = pos(t.scorePerHourWeek + ci, scale); val c = pos(t.scorePerHourWeek, scale)
-            val cls = when { t.evidence == Evidence.UNCLEAR -> "unc"; t.scorePerHourWeek >= 0 -> "pos"; else -> "neg" }
+            val cls = when { !t.evidence.graded -> "unc"; t.scorePerHourWeek >= 0 -> "pos"; else -> "neg" }
             append("<div class=frow><span class=fl>${esc(t.type.label)}<small>${esc(Num.fixed(t.meanHoursPerWeek, 1))} h/week now</small></span>")
             append("<span class=\"ftrack $cls\"><i class=zero></i><i class=ci style=\"left:${pc(lo)};width:${pc(hi - lo)}\"></i><i class=dot style=\"left:${pc(c)}\"></i></span>")
             append("<span class=fv>${esc(Num.signed(t.scorePerHourWeek, 2))}<small>±${esc(Num.fixed(ci, 2))}</small></span>")
@@ -434,6 +459,7 @@ figcaption{font-size:13px;color:var(--mut);margin-top:6px}
 .ev{display:inline-block;font-size:13px;padding:1px 8px;border-radius:10px;border:1px solid var(--rule);color:var(--mut);text-align:center;white-space:nowrap}
 .ev.clear{border-color:var(--pos);color:var(--pos);font-weight:600}
 .ev.possible{border-color:var(--pos);color:var(--pos)}
+.ev.leaning{border-style:dashed;border-color:var(--pos);color:var(--pos)}.early{margin:8px 0}
 .scroll{overflow-x:auto}
 table{border-collapse:collapse;width:100%;font-size:14px;font-variant-numeric:tabular-nums}
 th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--rule);vertical-align:top}

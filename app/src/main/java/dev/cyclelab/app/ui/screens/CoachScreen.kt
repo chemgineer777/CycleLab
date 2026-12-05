@@ -173,14 +173,15 @@ private fun ResponsesCard(c: CoachReport) {
         else {
             val maxAbs = withData.maxOf { abs(it.scorePerHourWeek!!) }.coerceAtLeast(0.05)
             DivergingBars(withData.map { it.type.label to it.scorePerHourWeek!! }, maxAbs, { Fmt.signed(it, 2) },
-                muted = withData.indices.filter { withData[it].evidence == Evidence.UNCLEAR }.toSet())
+                muted = withData.indices.filter { !withData[it].evidence.graded }.toSet())
             Spacer(Modifier.height(8.dp))
         }
         TableRow(listOf("Training", "Efficiency", "Evidence", "Last 12 wk"), header = true)
         c.responses.forEach { r ->
             TableRow(listOf(r.type.label, r.efficiencyPctPerHourWeek?.let { Fmt.signed(it, 1) + "%" } ?: "–", r.evidence.label, "${Fmt.f1(r.recentHours)} h"))
         }
-        val graded = c.contrasts.filter { it.evidence != Evidence.UNCLEAR }
+        if (c.responses.any { it.evidence == Evidence.LEANING }) Explainer("Early sign = your data leans that way, but it isn't clear of chance yet, so the plan doesn't act on it.")
+        val graded = c.contrasts.filter { it.evidence.graded }
         if (graded.isEmpty()) Explainer("The plan changes your intensity mix only when one kind of intensity clearly beats another hour for hour. None does yet.")
         else graded.forEach { Explainer("${it.better.label} beats ${it.worse.label.lowercase()} hour for hour (${it.evidence.label.lowercase()} evidence), so the plan moves some time to it.") }
         Explainer("Scores are in units of your ride-to-ride variation. These measure aerobic fitness, not sprint or all-out power.")

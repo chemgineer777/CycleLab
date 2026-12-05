@@ -198,6 +198,8 @@ data class FitnessReport(
     val readinessTrend: List<TrendPoint> = emptyList(),
     /** Which kinds of training come before better rides for you (null until there's enough history). */
     val trainingResponse: dev.cyclelab.core.response.ResponseModelReport? = null,
+    /** The same model on the last 12 months only, findings capped at early signs (2+ years of history). */
+    val trainingResponseRecent: dev.cyclelab.core.response.ResponseModelReport? = null,
     /** Power-meter comparison; null unless rides came from two or more meters. */
     val powerMeters: PowerMeterReport? = null,
     /** Rides whose best efforts stand far above everything around them (possible power-meter errors). */

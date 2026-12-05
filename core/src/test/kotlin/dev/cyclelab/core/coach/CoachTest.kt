@@ -77,7 +77,7 @@ class CoachTest {
     @Test fun gradedContrastFromTheModelShiftsIntensityTime() {
         val truth = mapOf(TrainingType.THRESHOLD to 0.6, TrainingType.VO2MAX to 0.0, TrainingType.TEMPO_SWEET_SPOT to 0.0, TrainingType.ENDURANCE to 0.1)
         val model = assertNotNull(ResponseModel.analyze(ResponseSim.season(RESPONDER_SEED, truth, weeks = 156, drift = 0.02)))
-        val graded = model.contrasts.filter { it.evidence != Evidence.UNCLEAR }
+        val graded = model.contrasts.filter { it.evidence.graded }
         println(graded.joinToString("\n") { "${it.better} > ${it.worse}: ${"%.3f".format(it.scorePerHourWeek)} ±${"%.3f".format(it.scoreStdErr)} p=${"%.3f".format(it.placeboP)} (${it.evidence})" })
         assertTrue(graded.any { it.better == TrainingType.THRESHOLD && it.worse == TrainingType.VO2MAX }, "the model should grade threshold over VO2max: ${model.contrasts}")
         assertTrue(graded.none { it.better == TrainingType.VO2MAX }, "VO2max never truly beats anything here: $graded")
@@ -95,6 +95,12 @@ class CoachTest {
         assertTrue(share(personal, TrainingType.VO2MAX) < share(neutral, TrainingType.VO2MAX), "VO2max down: ${neutral.week.mix} -> ${personal.week.mix}")
         assertEquals(i.sumOf { share(neutral, it) }, i.sumOf { share(personal, it) }, 1e-6, "total intensity unchanged")
         assertTrue(personal.notes.any { "What works for you: hour for hour, threshold" in it }, personal.notes.joinToString("\n"))
+        // An early sign is shown but never acted on.
+        val leaning = model.copy(contrasts = model.contrasts.map { if (it.evidence.graded) it.copy(evidence = Evidence.LEANING) else it },
+            responses = model.responses.map { if (it.evidence.graded) it.copy(evidence = Evidence.LEANING) else it })
+        val early = CoachAnalyzer.analyze(report.copy(trainingResponse = leaning), dated, base, today)
+        assertTrue(!early.personalised && early.week.mix == neutral.week.mix, "early signs must not move the plan: ${early.week.mix}")
+        assertTrue(early.notes.any { it.startsWith("Early signs: threshold") }, early.notes.joinToString("\n"))
         // In a taper, personal evidence doesn't move the mix.
         val taper = CoachAnalyzer.analyze(report.copy(trainingResponse = model), dated, base.copy(events = listOf(event(4, steadyEnd))), today)
         assertTrue(!taper.personalised)
@@ -106,7 +112,7 @@ class CoachTest {
             val rides = season(40, seed, { _, rnd -> listOf("threshold", "vo2", "tempo", "endurance")[rnd.nextInt(4)] }) { _, _, rnd -> 1 + rnd.nextDouble(-0.012, 0.012) }
             coach(rides, base, start.plusWeeks(40))
         }
-        val detail = results.mapIndexed { i, c -> "seed ${i + 1}: " + c.responses.joinToString { "${it.type.name}=${"%.2f".format(it.scorePerHourWeek ?: Double.NaN)}(${it.evidence})" } + " contrasts " + c.contrasts.filter { it.evidence != Evidence.UNCLEAR } }.joinToString("\n")
+        val detail = results.mapIndexed { i, c -> "seed ${i + 1}: " + c.responses.joinToString { "${it.type.name}=${"%.2f".format(it.scorePerHourWeek ?: Double.NaN)}(${it.evidence})" } + " contrasts " + c.contrasts.filter { it.evidence.graded } }.joinToString("\n")
         println(detail)
         assertTrue(results.count { it.personalised } <= 1, detail)
         results.filter { !it.personalised }.forEach { c -> assertTrue(c.notes.any { "standard" in it || "Not enough history" in it }, c.notes.toString()) }

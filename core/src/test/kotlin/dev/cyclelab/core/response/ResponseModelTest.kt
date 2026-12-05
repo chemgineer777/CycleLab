@@ -43,13 +43,13 @@ class ResponseModelTest {
             show(r, "vo2 seed $s")
             if (r.responses.first().type == VO2MAX) first++
             val vo2 = r.responses.first { it.type == VO2MAX }
-            if (vo2.evidence != Evidence.UNCLEAR) detected++
+            if (vo2.evidence.graded) detected++
             // The effect on each measure has the right sign: more efficiency, lower HR, less drift.
             assertTrue(vo2.perOutcome.getValue(Outcome.EFFICIENCY) > 0, "$vo2")
             assertTrue(vo2.perOutcome.getValue(Outcome.HR_AT_POWER) < 0, "$vo2")
             assertTrue(vo2.perOutcome.getValue(Outcome.DECOUPLING) < 0, "$vo2")
             val tempo = r.responses.first { it.type == TEMPO_SWEET_SPOT }
-            assertTrue(tempo.evidence == Evidence.UNCLEAR || tempo.scorePerHourWeek < 0, "tempo has no true effect: $tempo")
+            assertTrue(!tempo.evidence.graded || tempo.scorePerHourWeek < 0, "tempo has no true effect: $tempo")
             assertTrue((r.validation?.folds ?: 0) >= 3)
         }
         assertEquals(4, first, "VO2max should be ranked first every time")
@@ -77,7 +77,7 @@ class ResponseModelTest {
         var claims = 0
         for ((weeks, s) in seasons) {
             val r = ResponseModel.analyze(ResponseSim.season(500 + s, emptyMap(), weeks = weeks, drift = 0.06)) ?: continue
-            val found = r.responses.filter { it.evidence != Evidence.UNCLEAR }
+            val found = r.responses.filter { it.evidence.graded }
             if (found.isNotEmpty()) { claims++; show(r, "null $weeks w seed $s false finding") }
         }
         assertTrue(claims <= 2, "random seasons produced findings in $claims of ${seasons.size}")
@@ -135,6 +135,15 @@ class ResponseModelTest {
         val r = assertNotNull(ResponseModel.analyze(rides))
         show(r, "no-power share")
         assertEquals(VO2MAX, r.responses.first().type)
+    }
+
+    /** The last-12-months look is a second look at the same data: early signs at most, and only with 2+ years. */
+    @Test fun recentLook_isCappedAtEarlySigns() {
+        val truth = mapOf(VO2MAX to 0.6, THRESHOLD to 0.3, ENDURANCE to 0.1)
+        val r = assertNotNull(ResponseModel.recentLook(ResponseSim.season(2, truth, weeks = 156, drift = 0.02)))
+        assertTrue(r.responses.none { it.evidence.graded } && r.contrasts.none { it.evidence.graded }, "${r.responses}")
+        assertTrue(r.rides < 400, "only the last year: ${r.rides}")
+        assertNull(ResponseModel.recentLook(ResponseSim.season(2, truth, weeks = 90)))
     }
 
     @Test fun deterministic() {

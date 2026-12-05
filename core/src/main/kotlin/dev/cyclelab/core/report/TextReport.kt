@@ -127,6 +127,11 @@ object TextReport {
 
         r.coach?.let { append(renderCoach(it)) }
         r.trainingResponse?.let { append(dev.cyclelab.core.response.ResponseText.render(it)) }
+        r.trainingResponseRecent?.let { recent ->
+            val early = recent.responses.filter { it.evidence == Evidence.LEANING }
+            appendLine("  Last 12 months only (${recent.rides} rides): " + if (early.isEmpty()) "nothing stands out."
+                else "early signs (not clear of chance) – " + early.joinToString { "${it.type.label.lowercase()} ${it.scorePerHourWeek.signed2()}" } + ".")
+        }
 
         r.wellness?.takeIf { it.hasAny }?.let { w ->
             h2("Wellness")
@@ -166,7 +171,7 @@ object TextReport {
                 appendLine(row("  " + it.type.label, it.scorePerHourWeek?.signed2() ?: "-", it.efficiencyPctPerHourWeek?.signed2() ?: "-",
                     it.evidence.label, "${it.recentHours.f1()} h", width = 13))
             }
-            c.contrasts.filter { it.evidence != Evidence.UNCLEAR }.forEach {
+            c.contrasts.filter { it.evidence.graded }.forEach {
                 appendLine("    ${it.better.label} over ${it.worse.label}, hour for hour: ${it.scorePerHourWeek.signed2()} ±${it.scoreStdErr.f2()} (${it.evidence.label.lowercase()})")
             }
         }

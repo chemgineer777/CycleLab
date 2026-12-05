@@ -12,6 +12,26 @@ file paths, test output and error messages exactly as they were; don't paraphras
 - **Rejected approaches:** what was tried and why it was dropped.
 - **Open questions for the owner:**
 
+## 2026-12-05 03:30 UTC — `claude/project-thread-rt180a` (v0.3.6)
+
+- **Goal (owner):** "I dont understand how it can find no trend ... after 5 years and 2000 hours. Would it
+  work better if it only analyzed the last year or two? Also wondering if the statistically significant
+  thing is too strict. This is to try to make people feel better about training." Agreed follow-ups:
+  (1) recency weighting + last 1–2 years variant, judged by unseen-week skill and calibration; (2) an
+  "early signs" tier below possible, clear/possible bars unchanged, coach acts only on graded results.
+- **Recency (owner's data, same validation folds = second half of history):** unweighted +6.0%; half-life
+  365 d +8.5%; 730 d +7.3%. Last 6 months only as the test window (68 rides, noisy): all −2.5%, hl365 −4.1%,
+  2-year-only +1.6%, 1-year-only +14.0% (60 rides). Null calibration (100 seasons): hl365 drift 5/5%,
+  by-feel 14/7% (types/intensity contrasts); recent-only histories (62 / 114 weeks) 4–10%. Showing the
+  main model AND a last-12-months look graded at full strength: 15–17% of null seasons graded something
+  → the recent look is capped at early signs.
+- **Done:** `halfLifeDays` (weighted Bayesian ridge, weights rescaled to row count), `validateFromDay`,
+  `maxEvidence`, `recentLook`, `Evidence.LEANING` + `Evidence.graded`, report/coach/text early-sign lines.
+  versionCode 12 / "0.3.6".
+- **Early-sign thresholds:** t ≥ 1.5, sameSign ≥ 0.85, family placebo p ≤ 0.25 (a looser 1.25 / 0.80 / 0.50
+  showed signs in 38% / 55% of null seasons; rejected).
+- **Owner-specific results:** in the project's private memory.
+
 ## 2026-12-05 02:40 UTC — `claude/project-thread-rt180a` (v0.3.5)
 
 - **Goal (owner):** "Sure" to fixing the blind review's top findings (review:

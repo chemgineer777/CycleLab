@@ -23,7 +23,7 @@ analysis. The owner's original goals:
 | | |
 |---|---|
 | GitHub | `AH-Ternary/CycleLab`, branch `main` (pushed 2026-12-02, commit `7a3b97d`) |
-| GitHub (continued) | `chemgineer777/CycleLab` — history restored from the export bundle; coach work on `claude/coach-training-efficiency-9hyx3r` (PRs #1–#8 merged into it; blind-review fixes v0.3.5 in a PR from `claude/project-thread-rt180a`) |
+| GitHub (continued) | `chemgineer777/CycleLab` — history restored from the export bundle; coach work on `claude/coach-training-efficiency-9hyx3r` (PRs #1–#8 merged into it; blind-review fixes v0.3.5 + recency/early signs v0.3.6 in PR #9 from `claude/project-thread-rt180a`) |
 | APK releases | the Claude project's shared `releases/` folder, named `cyclelab-v<versionName>-debug.apk` |
 | This export | `code/cyclelab.bundle` (full git history), `code/source/` (working tree), `apk/cyclelab-debug.apk` |
 | Restore from bundle | `git clone code/cyclelab.bundle CycleLab` |
@@ -103,6 +103,13 @@ Key files:
   effects are standardised and averaged. Uncertainty = max(8-week block bootstrap, placebo spread from
   shifting the training calendar); evidence also needs a family-wise placebo p and forward-chained
   validation vs the same model without training. `FitnessAnalyzer.responseRides` builds its input.
+  Rides are recency-weighted (`DEFAULT_HALF_LIFE_DAYS = 365`: owner's data unseen-week skill +8.5% vs +6.0%
+  unweighted, +7.3% at 730 d; calibration unchanged). `ResponseModel.recentLook` = last 12 months only
+  (2+ years of history), capped at `Evidence.LEANING` because a second look raised random-season findings
+  to 15–17% → `FitnessReport.trainingResponseRecent`. `Evidence.LEANING` ("Early sign": t ≥ 1.5, bootstrap
+  sign ≥ 85%, family placebo p ≤ 0.25; 18% of drifting / 42% of train-by-feel null seasons show one) is
+  shown, labelled, in the report, coach note and coach card, never acted on: use `Evidence.graded`
+  (clear/possible) for anything that claims or acts.
 - `core/.../report/ResponseReport.kt`, `ResponseReportHtml.kt` — the "training response report": what went
   with the rider's gains, with block counts, ≈independent blocks, Bonferroni-adjusted p, 95% CIs and caveats
   measured from their data (breaks, FTP changes, season coverage). Fixed rules, no AI. Renders one
@@ -191,13 +198,13 @@ Key files:
 
 | Command | What |
 |---|---|
-| `./gradlew :core:test` | 219 engine tests (~5 min) (known-truth physiology, FIT edge cases, scale, sync vs fake server, exclusion, readiness, plans, power meters, training response) |
+| `./gradlew :core:test` | 220 engine tests (~5 min) (known-truth physiology, FIT edge cases, scale, sync vs fake server, exclusion, readiness, plans, power meters, training response) |
 | `./gradlew :app:testDebugUnitTest -ProboDir=<dir>` | 208 app tests (~6 min) (screens, flows, sync worker, storage, re-analysis) |
 | `tools/fake-icu/e2e.sh` | CLI sync end-to-end against a Python fake intervals.icu |
 | `./gradlew :app:assembleDebug` | `app/build/outputs/apk/debug/app-debug.apk` |
 | `./gradlew :cli:installDist` | `cli/build/install/cyclelab/bin/cyclelab` |
 
-Status: core 219 tests, app 208 tests (v0.3.5, full suites), all passing. Flow tests record messages through `AppTasks.onPost` (as they are posted), which fixed the old
+Status: core 220 tests, app 208 tests (v0.3.6, full suites), all passing. Flow tests record messages through `AppTasks.onPost` (as they are posted), which fixed the old
 flakes where the UI consumed a snackbar message before the tests' collector saw it.
 `ScalePerformanceTest` now times the fastest of 5 runs after a full warm-up; `analyze` is ~90–130 ms for
 1,500 rides and linear (ratio ~2.4) since the "what worked" window loop and rolling median stopped
@@ -228,7 +235,7 @@ app** (an uninstall would delete their on-phone rides). v0.1.0 was signed with a
 key (`0128a4c5…3a7ff0`) that no longer exists, so moving to v0.2.0 needed one uninstall + re-sync.
 
 **Releasing an APK:** bump `versionCode` and `versionName` in `app/build.gradle.kts` for every APK you hand
-over (now `versionCode = 11`, `versionName = "0.3.5"`), build it signed with the owner's key (above), and
+over (now `versionCode = 12`, `versionName = "0.3.6"`), build it signed with the owner's key (above), and
 copy it to the project's `releases/` folder as `cyclelab-v<versionName>-debug.apk`. Cloud builds need
 network access to `dl.google.com`; check with `curl -sI https://dl.google.com` before starting.
 

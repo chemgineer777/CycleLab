@@ -31,7 +31,7 @@ object ResponseText {
                 .joinToString { "${it.type.label.lowercase()} ${Num.signed(it.contribution12w, 2)}" }
             appendLine("  Last 12 weeks: score ${Num.signed(change, 2)}" + if (parts.isNotEmpty()) "; the model credits $parts." else ".")
         }
-        r.responses.firstOrNull { it.evidence != Evidence.UNCLEAR && it.scorePerHourWeek > 0 }?.let {
+        r.responses.firstOrNull { it.evidence.graded && it.scorePerHourWeek > 0 }?.let {
             appendLine("  ▶ Best return for you so far: ${it.type.label.lowercase()} (${it.evidence.label.lowercase()} evidence).")
         }
         r.notes.forEach { appendLine("  ⚠ $it") }

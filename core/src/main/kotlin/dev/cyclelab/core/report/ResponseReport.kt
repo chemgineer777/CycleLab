@@ -36,6 +36,8 @@ data class ResponseReport(
     val method: List<String>,
     /** The per-ride training-response model (all four ride measures); null until there's enough history. */
     val model: ResponseModelReport? = null,
+    /** The same model on the last 12 months only; its findings are early signs at most. */
+    val recentModel: ResponseModelReport? = null,
     /** Next-morning HRV / resting HR after each session type; null without enough wellness data. */
     val recovery: RecoveryCost? = null,
 )
@@ -111,10 +113,12 @@ object ResponseReportBuilder {
                 "Correlations are Spearman rank correlations. Because blocks overlap, only about one in four is independent, and p-values use that smaller number. They are then multiplied by the number of features tested (Bonferroni), so a chance pattern rarely passes.",
                 "Evidence is \"clear\" at 2.5 standard errors from zero, \"possible\" at 1.5 to 2.5, otherwise \"unclear\".",
                 "\"What the model learned\" works ride by ride instead of block by block: each steady ride's efficiency, heart rate at a fixed power, aerobic drift and power fade are explained by the hours of each kind of training in the previous 6 weeks, how tired you were going in, your level before that, and the ride's conditions (heat, indoors, intensity, length, climbing).",
+                "Recent rides count more: a ride a year older than your latest weighs half as much, because what works can change as you get fitter. An \"early sign\" points one way but isn't clear of chance yet: in simulated riders whose training made no difference, about 1 in 5 still showed one (more if they chose sessions by how they felt).",
                 "Its ranges come from re-running it with your training calendar slid against your rides by whole weeks, which shows how big an effect chance alone produces when form drifts. It is also tested on later 4-week periods it hadn't seen.",
                 "All of this is computed on your phone from your own rides by fixed formulas; nothing is sent anywhere.",
             ),
             model = r.trainingResponse,
+            recentModel = r.trainingResponseRecent,
         )
     }
 
@@ -146,7 +150,7 @@ object ResponseReportBuilder {
         val usable = enough.filter { !it.madeByHardEfforts }
         if (usable.isEmpty()) return "Only eFTP and 5-min power have enough history so far, and interval sessions produce those numbers themselves, so they can't show which training worked. Aerobic efficiency needs more steady rides with power and heart rate."
         data class Lead(val marker: String, val row: TypeRow)
-        val leads = usable.flatMap { m -> m.typeEffects.filter { it.evidence != Evidence.UNCLEAR }.map { Lead(m.name, it) } }
+        val leads = usable.flatMap { m -> m.typeEffects.filter { it.evidence.graded }.map { Lead(m.name, it) } }
             .sortedWith(compareBy<Lead>({ it.row.evidence.ordinal }, { -abs(it.row.perHourPct) }))
         val sigCors = usable.sumOf { m -> m.correlations.count { it.significant } }
         if (leads.isEmpty() && sigCors == 0) {

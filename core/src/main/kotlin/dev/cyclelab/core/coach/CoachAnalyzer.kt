@@ -67,7 +67,7 @@ object CoachAnalyzer {
         val responses = responses(report, rides, today)
         val contrasts = intensityContrasts(report)
         // Personal evidence shapes the mix only where the mix is still being built (not in a taper or recovery).
-        val applied = if (phase == Phase.RECOVERY || phase == Phase.TAPER) emptyList() else contrasts.filter { it.evidence != Evidence.UNCLEAR }
+        val applied = if (phase == Phase.RECOVERY || phase == Phase.TAPER) emptyList() else contrasts.filter { it.evidence.graded }
         val personalised = applied.isNotEmpty()
 
         val ftp = report.current.ftp
@@ -170,6 +170,23 @@ object CoachAnalyzer {
                 else -> null
             }
         }.sortedWith(compareBy<TypeResponse>({ it.scorePerHourWeek == null }, { -(it.scorePerHourWeek ?: 0.0) }))
+    }
+
+    /**
+     * What the data is leaning toward, so riders can see their training is showing up, clearly marked as
+     * not yet clear of chance. Never changes the plan.
+     */
+    private fun earlySignsNote(report: FitnessReport): String? {
+        fun names(m: dev.cyclelab.core.response.ResponseModelReport?) = m?.responses.orEmpty()
+            .filter { it.evidence == Evidence.LEANING && it.scorePerHourWeek > 0 }.map { lower(it.type.label) }
+        val all = names(report.trainingResponse)
+        val recent = names(report.trainingResponseRecent) - all.toSet()
+        if (all.isEmpty() && recent.isEmpty()) return null
+        val parts = listOfNotNull(
+            all.takeIf { it.isNotEmpty() }?.let { "${it.joinToString(" and ")} across your history" },
+            recent.takeIf { it.isNotEmpty() }?.let { "${it.joinToString(" and ")} in the last 12 months" },
+        )
+        return "Early signs: ${parts.joinToString("; ")} went with better rides. They aren't clear of chance yet, so the plan doesn't change for them."
     }
 
     /** The model's hour-for-hour contrasts between two intensity types: the only personal evidence the plan acts on. */
@@ -439,7 +456,7 @@ object CoachAnalyzer {
             val intensityTotal = INTENSITY.sumOf { mix.getValue(it) }
             val weight = aerobicWeight(focus)
             for (c in applied) {
-                val k = weight * when (c.evidence) { Evidence.CLEAR -> 0.5; Evidence.POSSIBLE -> 0.25; Evidence.UNCLEAR -> 0.0 }
+                val k = weight * when (c.evidence) { Evidence.CLEAR -> 0.5; Evidence.POSSIBLE -> 0.25; Evidence.LEANING, Evidence.UNCLEAR -> 0.0 }
                 mix[c.better] = mix.getValue(c.better) * (1 + k)
                 mix[c.worse] = mix.getValue(c.worse) * (1 - k)
                 rationale += "More ${lower(c.better.label)}, less ${lower(c.worse.label)}: hour for hour, ${lower(c.better.label)} has done more for your aerobic fitness (${c.evidence.label.lowercase()} evidence)."
@@ -619,10 +636,11 @@ object CoachAnalyzer {
             target != null && daysTo != null -> add("${phase.label} phase – ${weeksDays(daysTo)} to ${target.name.ifBlank { "your event" }} (${target.priority.name}, ${dateFmt.format(LocalDate.ofEpochDay(target.epochDay))}). ${phase.description}.")
             else -> add("No target event – progressive training for ${focus.label.lowercase()}. Add an event to get a periodised plan with a taper.")
         }
-        contrasts.firstOrNull { it.evidence != Evidence.UNCLEAR }?.let { c ->
+        contrasts.firstOrNull { it.evidence.graded }?.let { c ->
             add("What works for you: hour for hour, ${lower(c.better.label)} has done more for your aerobic fitness than ${lower(c.worse.label)} (${c.evidence.label.lowercase()} evidence).")
         }
-        if (!personalised && contrasts.none { it.evidence != Evidence.UNCLEAR }) {
+        earlySignsNote(report)?.let { add(it) }
+        if (!personalised && contrasts.none { it.evidence.graded }) {
             val model = report.trainingResponse
             add(if (model == null) "Not enough history yet to tell which training works best for you (needs about 5 months and 60 rides with power and heart rate) – using standard periodisation for now."
             else "Your history doesn't show one kind of intensity clearly beating another – so the plan uses a standard balanced mix for your goal.")

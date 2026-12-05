@@ -45,7 +45,15 @@ enum class Evidence(val label: String) {
     CLEAR("Clear"),
     /** 1.5-2.5 standard errors: a lead worth testing, not a conclusion. */
     POSSIBLE("Possible"),
-    UNCLEAR("Unclear"),
+    /**
+     * Early sign: pointing one way, but not clear of chance (training-response model only). Shown,
+     * clearly labelled, so riders can see what their data is leaning toward; never acted on.
+     */
+    LEANING("Early sign"),
+    UNCLEAR("Unclear");
+
+    /** Clear or possible: strong enough to be stated as a finding and acted on by the coach. */
+    val graded: Boolean get() = this == CLEAR || this == POSSIBLE
 }
 
 /**
