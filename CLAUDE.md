@@ -23,7 +23,7 @@ analysis. The owner's original goals:
 | | |
 |---|---|
 | GitHub | `AH-Ternary/CycleLab`, branch `main` (pushed 2026-12-02, commit `7a3b97d`) |
-| GitHub (continued) | `chemgineer777/CycleLab` — history restored from the export bundle; coach work on `claude/coach-training-efficiency-9hyx3r` (v0.3.2; PRs #1, #2, #3, #5 merged into it) |
+| GitHub (continued) | `chemgineer777/CycleLab` — history restored from the export bundle; coach work on `claude/coach-training-efficiency-9hyx3r` (PRs #1–#8 merged into it; blind-review fixes v0.3.5 in a PR from `claude/project-thread-rt180a`) |
 | APK releases | the Claude project's shared `releases/` folder, named `cyclelab-v<versionName>-debug.apk` |
 | This export | `code/cyclelab.bundle` (full git history), `code/source/` (working tree), `apk/cyclelab-debug.apk` |
 | Restore from bundle | `git clone code/cyclelab.bundle CycleLab` |
@@ -53,8 +53,10 @@ Key files:
   multi-device rides, local-day bucketing, exclusions.
 - `core/.../insights/InsightsAnalyzer.kt` — "what worked": 4-week blocks vs marker change 1 week later;
   Spearman with effective-N + Bonferroni p-values; session-type lift; ridge regression; best/worst blocks.
-- `core/.../coach/CoachAnalyzer.kt`, `CoachModel.kt` — the coach: per-training-type return per hour
-  (from `InsightsAnalyzer`'s `TypeEffect` regression), phase from the next A/B event, CTL/TSB
+- `core/.../coach/CoachAnalyzer.kt`, `CoachModel.kt` — the coach: "what works" comes from `ResponseModel`
+  (per-type effects shown; the plan acts only on graded hour-for-hour `TypeContrast`s between intensity
+  types, scaled by `aerobicWeight(goal)`), NOT the `InsightsAnalyzer` block regression (blind review
+  2026-12-05: its errors are too narrow). Phase from the next A/B event, CTL/TSB
   projection to race day with taper, limiters, and this week's sessions. Goal, available hours and
   events live in `AthleteSettings` (`goal`, `weeklyHoursAvailable`, `events`). `FitnessReport.coach`.
 - `core/.../wellness/Wellness.kt` — `WellnessDay` (HRV, resting HR, sleep, weight; all optional),
@@ -83,7 +85,13 @@ Key files:
   and rejected on real data: time in zone (30 s power, HR zones without power), optionally scaled to fitness
   (CTL) — worse unseen-week skill and it failed the coach's random-season test; a 2 h cap on session hours;
   estimating power from HR + its rate of change on no-power rides (found all ≥2 min efforts but only 54% of
-  its flags were real). No-power hours are a control column in both regressions.
+  its flags were real); only the minutes inside sustained ≥2 min efforts on power rides (unseen-week skill
+  +1.7% vs +6.0% for labels, and more false alarms for riders who train by feel; patch kept in the project's
+  `experiments/` folder). No-power hours are a control column in both regressions.
+- eFTP and 5-min power are trend markers only (`MarkerInsight.madeByHardEfforts`): interval sessions produce
+  the efforts they're measured from, so they get no return per hour, nothing significant and no headline.
+- `AthleteSettings.ftpOverride` applies from `ftpOverrideFromDay` (the app stamps the day it's saved and
+  migrates old settings to the day of upgrade); null = every ride (tests, CLI `--ftp` without `--ftp-from`).
 - `core/.../fitness/PowerMeters.kt` — power-meter guard: each meter vs the main (most-used) one by
   normalised EF on steady rides within ±60 days; ≥20% apart is flagged (owner's choice). Meter identity comes from FIT
   `device_info` (BIKE_POWER, else FITNESS_EQUIPMENT) → `RideSummary.powerMeterId` (ANALYSIS_VERSION 4).
@@ -140,9 +148,11 @@ Key files:
    calendar-aligned; lines break across >28-day gaps; no repeated tick labels.
 8. **Indoor rides** are excluded from heat regressions; EF is normalised for indoor, intensity and heat.
 9. **The coach personalises conservatively.** The weekly mix starts from standard periodisation for
-   phase + goal; personal "what works" evidence only redistributes time *between* intensity types
-   (×1.5 clear, ×1.25 possible) and never changes total intensity. Random seasons must rarely
-   personalise (test: ≤1 in 6). Load is capped by available hours (or ~15% above usual hours).
+   phase + goal; only a graded `ResponseModel` contrast between two intensity types moves time from
+   one to the other (×(1±0.5) clear, ×(1±0.25) possible, times `aerobicWeight(goal)`), never changing
+   total intensity, and not in a taper or recovery week. Random seasons must rarely personalise (test:
+   ≤1 in 6; `ResponseCalibrationTest`: ≤10% of 100 seasons, also for riders who train by feel).
+   Load is capped by available hours (or ~15% above usual hours).
 10. **No text fields inside `AlertDialog`** — under Robolectric they never go idle (tests hang).
    Editors are inline (see `CoachScreen`'s goal/event editors).
 11. **Keep `core/` portable to iOS (Kotlin Multiplatform).** The owner may want an iOS version later;
@@ -163,8 +173,12 @@ Key files:
    download failure never fails ride sync (`SyncState.wellnessError`).
 13. **The training-response model must stay calibrated against drift:** form wanders for reasons
    training can't explain, so its "could be chance" yardstick is the placebo (shifted calendar), not
-   the regression's own errors. Random seasons with drifting form must rarely grade an effect
-   (test: ≤2 of 12); 1 year of history usually grades nothing, ~3 years finds a strong responder.
+   the regression's own errors. The placebo rotates the type hours together with fatigue, older volume
+   and no-power hours; both grades need family-wise placebo p ≤ 0.05. `ResponseCalibrationTest` (100
+   seasons each): drifting form ≤10% graded types and ≤10% graded intensity contrasts; riders who train
+   by feel (`ResponseSim.byFeel`) ≤10% intensity contrasts, ≤20% single types (form-driven training biases
+   single-type effects; that's why the coach uses contrasts). 1 year usually grades nothing, ~3 years
+   finds a strong responder.
 14. **Calendar writes only touch CycleLab's own events** (see `CalendarEvent.isOurs`). Never delete or
    edit anything else on the user's intervals.icu calendar.
 15. **Garmin's official API** is business-only → intervals.icu (basic auth `API_KEY:<key>`, athlete `0` = me,
@@ -214,7 +228,7 @@ app** (an uninstall would delete their on-phone rides). v0.1.0 was signed with a
 key (`0128a4c5…3a7ff0`) that no longer exists, so moving to v0.2.0 needed one uninstall + re-sync.
 
 **Releasing an APK:** bump `versionCode` and `versionName` in `app/build.gradle.kts` for every APK you hand
-over (now `versionCode = 10`, `versionName = "0.3.4"`), build it signed with the owner's key (above), and
+over (now `versionCode = 11`, `versionName = "0.3.5"`), build it signed with the owner's key (above), and
 copy it to the project's `releases/` folder as `cyclelab-v<versionName>-debug.apk`. Cloud builds need
 network access to `dl.google.com`; check with `curl -sI https://dl.google.com` before starting.
 

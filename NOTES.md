@@ -12,6 +12,32 @@ file paths, test output and error messages exactly as they were; don't paraphras
 - **Rejected approaches:** what was tried and why it was dropped.
 - **Open questions for the owner:**
 
+## 2026-12-05 02:40 UTC — `claude/project-thread-rt180a` (v0.3.5)
+
+- **Goal (owner):** "Sure" to fixing the blind review's top findings (review:
+  project file `reviews/blind-review-2026-12-05.md`): (1) manual FTP rewrote the whole history; (2) drive
+  the coach from `ResponseModel`; (3) eFTP / 5-min power must not judge session types; (4) try a narrower
+  dose (minutes inside sustained ≥2 min efforts, power rides only, no HR dose), keep labels if it loses;
+  (5) calibration over ≥100 seeds incl. riders who train by feel. Randomised N-of-1 blocks: out of scope.
+- **Done:** `ftpOverrideFromDay` (+ app stamping/migration `stampFtpOverride`, CLI `--ftp-from`);
+  `TypeContrast` in `ResponseModel` (bootstrap/placebo SE of the difference, family-wise placebo p over
+  pairs); placebo now rotates tss/all-hours/no-power hours with type hours; `MAX_PLACEBO_P = 0.05` for both
+  grades (was 0.10 for POSSIBLE when skill > 0); coach uses only graded intensity contrasts × `aerobicWeight`;
+  `MarkerInsight.madeByHardEfforts` for eFTP / 5-min power; `ResponseSim` (shared simulator, `byFeel`);
+  `ResponseCalibrationTest`. versionCode 11 / "0.3.5". ANALYSIS_VERSION unchanged (5).
+- **Calibration (100 seasons each, before → after):** drifting form, single-type grades 11–17% → 4%;
+  intensity contrasts → 4%. Train-by-feel: single types 22–30% → 18%; intensity contrasts → 7%.
+  Power: VO2 responder graded 10/20 at 3 years (drift 0.02), unchanged by the tightening.
+- **Rejected (owner's data):** hard-effort dose: unseen-week skill +1.7% vs +6.0% for session
+  labels; on 100 train-by-feel sims it graded intensity contrasts in 11% vs 6%. Patch:
+  project file `experiments/hard-effort-dose-2026-12-05.patch` (adds `RideSummary.sustainedPowerSec`,
+  ANALYSIS_VERSION 6, `Dose.HARD_EFFORTS`).
+- **Effect on the owner's coach:** in the project's private memory (not here: public repo).
+- **Tests:** core 219 pass (`./gradlew :core:test`, ~5 min; calibration ~1 min of it).
+- **Open:** single-type effects stay biased when training follows form (≤20% false grades in sims); fixes
+  would be a weekly-decision model or the randomised-block coach. Delayed-response kernel, meter fixed effects
+  and IF-as-mediator (review §6) not done.
+
 ## 2026-12-05 01:30 UTC — `claude/project-thread-wimv0a` (v0.3.4)
 
 - **Goal (owner):** separate the dose at an intensity from the resulting gain; use submaximal HR kinetics
