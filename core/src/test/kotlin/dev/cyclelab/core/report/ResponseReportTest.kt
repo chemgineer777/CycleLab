@@ -119,7 +119,7 @@ class ResponseReportTest {
             assertTrue("Nothing clear yet" in section, section)
             val earlyLines = if (m.responses.any { it.evidence == dev.cyclelab.core.insights.Evidence.LEANING }) 8 else 0
             assertTrue(section.substringBefore("<details>").count { it == '<' } < 12 + earlyLines, "brief: $section")
-            m.responses.forEach { assertTrue(it.type.label in section.substringAfter("<details>"), it.type.label) }
+            m.responses.forEach { val l = dev.cyclelab.core.response.ZoneDose.label(it.type); assertTrue(l in section.substringAfter("<details>"), l) }
         }
         // A finding gets the chart; only graded rows and early signs are charted.
         val graded = m.copy(responses = m.responses.mapIndexed { i, t -> if (i == 0) t.copy(evidence = dev.cyclelab.core.insights.Evidence.CLEAR) else t })
@@ -129,7 +129,7 @@ class ResponseReportTest {
         // Early signs are labelled as such.
         val early = m.copy(responses = m.responses.mapIndexed { i, t -> if (i == 0) t.copy(evidence = dev.cyclelab.core.insights.Evidence.LEANING, scorePerHourWeek = 0.2) else t.copy(evidence = dev.cyclelab.core.insights.Evidence.UNCLEAR) })
         val earlyHtml = ResponseReportHtml.render(r.copy(model = early), generatedDay = 20_000)
-        assertTrue("Early sign</span> ${early.responses[0].type.label} went with better rides" in earlyHtml, earlyHtml.substringAfter("id=model>").substringBefore("</section>"))
+        assertTrue("Early sign</span> ${dev.cyclelab.core.response.ZoneDose.label(early.responses[0].type)} went with better rides" in earlyHtml, earlyHtml.substringAfter("id=model>").substringBefore("</section>"))
         // Short history: one line saying what it needs.
         val short = ResponseReportHtml.render(assertNotNull(ResponseReportBuilder.build(season(6))), generatedDay = 20_000)
         assertTrue("Not enough history yet" in short.substringAfter("id=model>").substringBefore("</section>"))

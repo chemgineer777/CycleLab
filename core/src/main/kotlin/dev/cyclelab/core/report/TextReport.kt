@@ -130,7 +130,7 @@ object TextReport {
         r.trainingResponseRecent?.let { recent ->
             val early = recent.responses.filter { it.evidence == Evidence.LEANING }
             appendLine("  Last 12 months only (${recent.rides} rides): " + if (early.isEmpty()) "nothing stands out."
-                else "early signs (not clear of chance) – " + early.joinToString { "${it.type.label.lowercase()} ${it.scorePerHourWeek.signed2()}" } + ".")
+                else "early signs (not clear of chance) – " + early.joinToString { "${dev.cyclelab.core.response.ZoneDose.label(it.type).lowercase()} ${it.scorePerHourWeek.signed2()}" } + ".")
         }
 
         r.wellness?.takeIf { it.hasAny }?.let { w ->
@@ -165,14 +165,14 @@ object TextReport {
         c.notes.forEach { appendLine("  • $it") }
 
         if (c.responses.isNotEmpty()) {
-            appendLine("\n  What works for you (aerobic fitness per extra hour a week, from the training-response model):")
-            appendLine(row("  Training", "score/h·wk", "EF %/h·wk", "Evidence", "Last 12 wk", width = 13))
+            appendLine("\n  What works for you (aerobic fitness per extra aerobic-equivalent hour a week of time in each zone):")
+            appendLine(row("  Zone", "score/h·wk", "EF %/h·wk", "Evidence", "Last 12 wk", width = 13))
             c.responses.forEach {
-                appendLine(row("  " + it.type.label, it.scorePerHourWeek?.signed2() ?: "-", it.efficiencyPctPerHourWeek?.signed2() ?: "-",
-                    it.evidence.label, "${it.recentHours.f1()} h", width = 13))
+                appendLine(row("  " + dev.cyclelab.core.response.ZoneDose.label(it.type), it.scorePerHourWeek?.signed2() ?: "-", it.efficiencyPctPerHourWeek?.signed2() ?: "-",
+                    it.evidence.label, "${it.recentHours.f1()} h in zone", width = 13))
             }
             c.contrasts.filter { it.evidence.graded }.forEach {
-                appendLine("    ${it.better.label} over ${it.worse.label}, hour for hour: ${it.scorePerHourWeek.signed2()} ±${it.scoreStdErr.f2()} (${it.evidence.label.lowercase()})")
+                appendLine("    ${dev.cyclelab.core.response.ZoneDose.label(it.better)} over ${dev.cyclelab.core.response.ZoneDose.label(it.worse)}, for the same load: ${it.scorePerHourWeek.signed2()} ±${it.scoreStdErr.f2()} (${it.evidence.label.lowercase()})")
             }
         }
 

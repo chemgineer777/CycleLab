@@ -7,6 +7,7 @@ import dev.cyclelab.core.wellness.WellnessDay
 import dev.cyclelab.core.insights.InsightsAnalyzer
 import dev.cyclelab.core.metrics.TrainingType
 import dev.cyclelab.core.response.ResponseModel
+import dev.cyclelab.core.response.ZoneDose
 import dev.cyclelab.core.response.ResponseRide
 import dev.cyclelab.core.metrics.AthleteThresholds
 import dev.cyclelab.core.metrics.RideMetrics
@@ -493,6 +494,7 @@ object FitnessAnalyzer {
             hrAtRefPower = refPower?.let { hrAtReference(r, it) },
             decouplingPct = if (steady && long) s.decouplingPct else null,
             powerFadeWPerH = if (steady && s.movingSec >= 5400 && (model?.r2 ?: 0.0) >= 0.5) model?.powerFadeWattsPerHour else null,
+            zoneHours = if (TrainingType.of(m.sessionType) == null) null else ZoneDose.hours(s, m.thresholds.ftp),
         )
     }
 

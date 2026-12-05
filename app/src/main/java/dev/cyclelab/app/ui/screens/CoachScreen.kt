@@ -1,5 +1,6 @@
 package dev.cyclelab.app.ui.screens
 
+import dev.cyclelab.core.response.ZoneDose
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -167,23 +168,23 @@ private fun NotesCard(c: CoachReport) {
 
 @Composable
 private fun ResponsesCard(c: CoachReport) {
-    SectionCard("What works for you", subtitle = "Change in aerobic fitness on steady rides (efficiency, heart rate at a fixed power, drift, power fade) per extra hour a week of each kind of training, from the training-response model. Faded = not clear from your data yet.") {
+    SectionCard("What works for you", subtitle = "Change in aerobic fitness on steady rides (efficiency, heart rate at a fixed power, drift, power fade) per extra hour a week in each power zone, counted by how hard it is (1 h aerobic = 15 min sweet spot = 7.5 min threshold = 5 min VO2max = 4 min anaerobic). Faded = not clear from your data yet.") {
         val withData = c.responses.filter { it.scorePerHourWeek != null }
         if (withData.isEmpty()) Explainer("Needs about 5 months and 60 rides with power and heart rate, with some variety in what you did, before this can be estimated. Until then the plan uses standard periodisation.")
         else {
             val maxAbs = withData.maxOf { abs(it.scorePerHourWeek!!) }.coerceAtLeast(0.05)
-            DivergingBars(withData.map { it.type.label to it.scorePerHourWeek!! }, maxAbs, { Fmt.signed(it, 2) },
+            DivergingBars(withData.map { ZoneDose.label(it.type) to it.scorePerHourWeek!! }, maxAbs, { Fmt.signed(it, 2) },
                 muted = withData.indices.filter { !withData[it].evidence.graded }.toSet())
             Spacer(Modifier.height(8.dp))
         }
-        TableRow(listOf("Training", "Efficiency", "Evidence", "Last 12 wk"), header = true)
+        TableRow(listOf("Zone", "Efficiency", "Evidence", "Last 12 wk"), header = true)
         c.responses.forEach { r ->
-            TableRow(listOf(r.type.label, r.efficiencyPctPerHourWeek?.let { Fmt.signed(it, 1) + "%" } ?: "–", r.evidence.label, "${Fmt.f1(r.recentHours)} h"))
+            TableRow(listOf(ZoneDose.label(r.type), r.efficiencyPctPerHourWeek?.let { Fmt.signed(it, 1) + "%" } ?: "–", r.evidence.label, "${Fmt.f1(r.recentHours)} h"))
         }
         if (c.responses.any { it.evidence == Evidence.LEANING }) Explainer("Early sign = your data leans that way, but it isn't clear of chance yet, so the plan doesn't act on it.")
         val graded = c.contrasts.filter { it.evidence.graded }
-        if (graded.isEmpty()) Explainer("The plan changes your intensity mix only when one kind of intensity clearly beats another hour for hour. None does yet.")
-        else graded.forEach { Explainer("${it.better.label} beats ${it.worse.label.lowercase()} hour for hour (${it.evidence.label.lowercase()} evidence), so the plan moves some time to it.") }
+        if (graded.isEmpty()) Explainer("The plan changes your intensity mix only when one kind of intensity clearly beats another for the same training load. None does yet.")
+        else graded.forEach { Explainer("Time at ${ZoneDose.label(it.better).lowercase()} beats ${ZoneDose.label(it.worse).lowercase()} for the same load (${it.evidence.label.lowercase()} evidence), so the plan moves some time to ${it.better.label.lowercase()} sessions.") }
         Explainer("Scores are in units of your ride-to-ride variation. These measure aerobic fitness, not sprint or all-out power.")
     }
 }

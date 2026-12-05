@@ -20,6 +20,9 @@ import kotlin.test.assertTrue
  *   here removes - but only 7% grade an intensity contrast (3-14%), because feeling good leads to
  *   intervals of any kind. That's why the coach acts on intensity contrasts only. 42% show an early
  *   sign (33-52%): early signs are labelled as not clear of chance and never acted on.
+ * With the app's dose, time in each power zone weighted by intensity ([ZoneDose], `withZoneTime`):
+ * drifting form 6% types (3-12%), 2% intensity contrasts (1-7%), 21% early signs;
+ * training by feel 11% types (6-19%), 1% intensity contrasts (0-5%), 33% early signs.
  * Before the placebo rotated fatigue and volume with the training calendar and "possible" needed
  * p ≤ 0.05, the same scenarios gave 11-17% and 22-30% for single types.
  */
@@ -70,6 +73,26 @@ class ResponseCalibrationTest {
         val r = rate((1..50).map { s -> { ResponseSim.byFeel(3000 + s, weeks = 104) } } +
             (1..50).map { s -> { ResponseSim.byFeel(4000 + s, weeks = 156) } })
         println("training by feel: $r")
+        assertTrue(r.seasons >= 95, "$r")
+        assertTrue(r.pct(r.intensityContrasts) <= 10.0, "intensity-contrast false alarms: $r")
+        assertTrue(r.pct(r.types) <= 20.0, "single-type false alarms: $r")
+    }
+
+    /** The app's dose (weighted zone time, [ZoneDose]) under drifting form: same limits. */
+    @Test fun zoneTime_driftingForm_falseAlarmsAtMostTenPercent() {
+        val r = rate((1..50).map { s -> { ResponseSim.withZoneTime(ResponseSim.season(1000 + s, emptyMap(), weeks = 78, drift = 0.06), s) } } +
+            (1..50).map { s -> { ResponseSim.withZoneTime(ResponseSim.season(2000 + s, emptyMap(), weeks = 156, drift = 0.06), s) } })
+        println("zone time, drifting form: $r")
+        assertTrue(r.seasons >= 95, "$r")
+        assertTrue(r.pct(r.types) <= 10.0, "single-type false alarms: $r")
+        assertTrue(r.pct(r.intensityContrasts) <= 10.0, "intensity-contrast false alarms: $r")
+    }
+
+    /** The app's dose for a rider who trains by feel: same limits as session labels. */
+    @Test fun zoneTime_trainingByFeel_coachEvidenceAtMostTenPercent() {
+        val r = rate((1..50).map { s -> { ResponseSim.withZoneTime(ResponseSim.byFeel(3000 + s, weeks = 104), s) } } +
+            (1..50).map { s -> { ResponseSim.withZoneTime(ResponseSim.byFeel(4000 + s, weeks = 156), s) } })
+        println("zone time, training by feel: $r")
         assertTrue(r.seasons >= 95, "$r")
         assertTrue(r.pct(r.intensityContrasts) <= 10.0, "intensity-contrast false alarms: $r")
         assertTrue(r.pct(r.types) <= 20.0, "single-type false alarms: $r")

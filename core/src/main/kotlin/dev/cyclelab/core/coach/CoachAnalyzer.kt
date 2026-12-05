@@ -8,6 +8,7 @@ import dev.cyclelab.core.insights.Evidence
 import dev.cyclelab.core.metrics.TrainingType
 import dev.cyclelab.core.response.ResponseModel
 import dev.cyclelab.core.response.TypeContrast
+import dev.cyclelab.core.response.ZoneDose
 import dev.cyclelab.core.util.EpochDays
 import dev.cyclelab.core.wellness.Readiness
 import dev.cyclelab.core.wellness.ReadinessAnalyzer
@@ -160,13 +161,15 @@ object CoachAnalyzer {
     /** Per kind of training, as the training-response model sees it (descriptive; the plan uses contrasts). */
     private fun responses(report: FitnessReport, rides: List<DatedRide>, today: Long): List<TypeResponse> {
         val model = report.trainingResponse
-        val recent = rides.filter { it.day > today - 84 }
+        fun zones(r: DatedRide) = if (TrainingType.of(r.metrics.sessionType) == null) null else ZoneDose.hours(r.summary, r.metrics.thresholds.ftp)
+        val recent = rides.filter { it.day > today - 84 }.mapNotNull { zones(it) }
+        val ever = rides.mapNotNull { zones(it) }
         return TrainingType.entries.mapNotNull { t ->
-            val recentHours = recent.filter { TrainingType.of(it.metrics.sessionType) == t }.sumOf { it.summary.movingSec } / 3600.0
+            val recentHours = recent.sumOf { it[t] ?: 0.0 }
             val m = model?.responses?.firstOrNull { it.type == t }
             when {
                 m != null -> TypeResponse(t, m.scorePerHourWeek, m.scoreStdErr, m.efficiencyPctPerHourWeek, m.evidence, recentHours)
-                rides.any { TrainingType.of(it.metrics.sessionType) == t } -> TypeResponse(t, null, null, null, Evidence.UNCLEAR, recentHours)
+                ever.any { (it[t] ?: 0.0) > 0.0 } -> TypeResponse(t, null, null, null, Evidence.UNCLEAR, recentHours)
                 else -> null
             }
         }.sortedWith(compareBy<TypeResponse>({ it.scorePerHourWeek == null }, { -(it.scorePerHourWeek ?: 0.0) }))
@@ -178,7 +181,7 @@ object CoachAnalyzer {
      */
     private fun earlySignsNote(report: FitnessReport): String? {
         fun names(m: dev.cyclelab.core.response.ResponseModelReport?) = m?.responses.orEmpty()
-            .filter { it.evidence == Evidence.LEANING && it.scorePerHourWeek > 0 }.map { lower(it.type.label) }
+            .filter { it.evidence == Evidence.LEANING && it.scorePerHourWeek > 0 }.map { lower(ZoneDose.label(it.type)) }
         val all = names(report.trainingResponse)
         val recent = names(report.trainingResponseRecent) - all.toSet()
         if (all.isEmpty() && recent.isEmpty()) return null
@@ -459,7 +462,7 @@ object CoachAnalyzer {
                 val k = weight * when (c.evidence) { Evidence.CLEAR -> 0.5; Evidence.POSSIBLE -> 0.25; Evidence.LEANING, Evidence.UNCLEAR -> 0.0 }
                 mix[c.better] = mix.getValue(c.better) * (1 + k)
                 mix[c.worse] = mix.getValue(c.worse) * (1 - k)
-                rationale += "More ${lower(c.better.label)}, less ${lower(c.worse.label)}: hour for hour, ${lower(c.better.label)} has done more for your aerobic fitness (${c.evidence.label.lowercase()} evidence)."
+                rationale += "More ${lower(c.better.label)}, less ${lower(c.worse.label)}: for the same training load, time at ${lower(ZoneDose.label(c.better))} has done more for your aerobic fitness than time at ${lower(ZoneDose.label(c.worse))} (${c.evidence.label.lowercase()} evidence)."
             }
             if (applied.isNotEmpty()) {
                 val now = INTENSITY.sumOf { mix.getValue(it) }
@@ -637,7 +640,7 @@ object CoachAnalyzer {
             else -> add("No target event – progressive training for ${focus.label.lowercase()}. Add an event to get a periodised plan with a taper.")
         }
         contrasts.firstOrNull { it.evidence.graded }?.let { c ->
-            add("What works for you: hour for hour, ${lower(c.better.label)} has done more for your aerobic fitness than ${lower(c.worse.label)} (${c.evidence.label.lowercase()} evidence).")
+            add("What works for you: for the same training load, time at ${lower(ZoneDose.label(c.better))} has done more for your aerobic fitness than time at ${lower(ZoneDose.label(c.worse))} (${c.evidence.label.lowercase()} evidence).")
         }
         earlySignsNote(report)?.let { add(it) }
         if (!personalised && contrasts.none { it.evidence.graded }) {

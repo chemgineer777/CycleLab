@@ -23,7 +23,7 @@ analysis. The owner's original goals:
 | | |
 |---|---|
 | GitHub | `AH-Ternary/CycleLab`, branch `main` (pushed 2026-12-02, commit `7a3b97d`) |
-| GitHub (continued) | `chemgineer777/CycleLab` — history restored from the export bundle; coach work on `claude/coach-training-efficiency-9hyx3r` (PRs #1–#8 merged into it; blind-review fixes v0.3.5 + recency/early signs v0.3.6 in PR #9 from `claude/project-thread-rt180a`) |
+| GitHub (continued) | `chemgineer777/CycleLab` — history restored from the export bundle; coach work on `claude/coach-training-efficiency-9hyx3r` (PRs #1–#8 merged into it; blind-review fixes v0.3.5 + recency/early signs v0.3.6 + weighted zone-time dose v0.3.7 in PR #9 from `claude/project-thread-rt180a`) |
 | APK releases | the Claude project's shared `releases/` folder, named `cyclelab-v<versionName>-debug.apk` |
 | This export | `code/cyclelab.bundle` (full git history), `code/source/` (working tree), `apk/cyclelab-debug.apk` |
 | Restore from bundle | `git clone code/cyclelab.bundle CycleLab` |
@@ -81,7 +81,14 @@ Key files:
 - `AllOutCheck` (in `FitnessAnalyzer.kt`) — eFTP / 5-min markers only use rides whose HR in the best 5 or
   20 min is ≥95% of the rider's 90th-percentile HR for that duration (`RideSummary.hrAtBest5Min`,
   `hrAtBest20Min`); rides without HR count as before. Judged per duration, not against sprint max HR.
-- Dose for "return per hour" and the model = whole rides by `TrainingType` (owner's choice, Dec 2026). Tried
+- Dose for the training-response model (v0.3.7, owner's choice 2026-12-05) = **time in 5 power zones from 30 s
+  power, weighted by intensity** (`response/ZoneDose.kt`: aerobic <76% FTP ×1, 76–95% ×4, 95–106% ×8, 106–120% ×12,
+  >120% ×15; reuses the `TrainingType` slots, RACING = anaerobic; shown with `ZoneDose.label`). Owner's data
+  unseen-week skill +9.9% vs +8.5% for session labels; by-feel false alarms no worse. Contrasts therefore compare
+  zones for the same training load. The `InsightsAnalyzer` "return per hour" still uses whole rides by
+  `TrainingType`. Also rejected 2026-12-05: zone time unweighted (+5.5%), sustained-effort zone time (+2.6%,
+  weighted +6.7%), whole rides in 5 or 3 content buckets (+7.6%, +6.9%), dropping no-power rides (+7.0%). Earlier
+  dose = whole rides by `TrainingType` (owner's choice, Dec 2026). Tried
   and rejected on real data: time in zone (30 s power, HR zones without power), optionally scaled to fitness
   (CTL) — worse unseen-week skill and it failed the coach's random-season test; a 2 h cap on session hours;
   estimating power from HR + its rate of change on no-power rides (found all ≥2 min efforts but only 54% of
@@ -98,7 +105,7 @@ Key files:
 - `core/.../response/ResponseModel.kt` — training-response model (prototype, `FitnessReport.trainingResponse`,
   text in `ResponseText`; shown as the "What the model learned" section of the training response report). Per ride, up to four outcomes (steady-ride EF, HR at
   reference power, decoupling, power fade) are each regressed (Bayesian ridge, `ResponsePrior` for future
-  cross-rider pooling) on hours/week of each `TrainingType` over the previous 42 days (τ 21 d), fatigue
+  cross-rider pooling) on weighted zone hours/week (`ZoneDose`) over the previous 42 days (τ 21 d), fatigue
   going in, older volume, the outcome's own earlier level (days 43–70) and ride conditions; per-type
   effects are standardised and averaged. Uncertainty = max(8-week block bootstrap, placebo spread from
   shifting the training calendar); evidence also needs a family-wise placebo p and forward-chained
@@ -198,13 +205,13 @@ Key files:
 
 | Command | What |
 |---|---|
-| `./gradlew :core:test` | 220 engine tests (~5 min) (known-truth physiology, FIT edge cases, scale, sync vs fake server, exclusion, readiness, plans, power meters, training response) |
+| `./gradlew :core:test` | 225 engine tests (~5 min) (known-truth physiology, FIT edge cases, scale, sync vs fake server, exclusion, readiness, plans, power meters, training response) |
 | `./gradlew :app:testDebugUnitTest -ProboDir=<dir>` | 208 app tests (~6 min) (screens, flows, sync worker, storage, re-analysis) |
 | `tools/fake-icu/e2e.sh` | CLI sync end-to-end against a Python fake intervals.icu |
 | `./gradlew :app:assembleDebug` | `app/build/outputs/apk/debug/app-debug.apk` |
 | `./gradlew :cli:installDist` | `cli/build/install/cyclelab/bin/cyclelab` |
 
-Status: core 220 tests, app 208 tests (v0.3.6, full suites), all passing. Flow tests record messages through `AppTasks.onPost` (as they are posted), which fixed the old
+Status: core 225 tests, app 208 tests (v0.3.7, full suites), all passing. Flow tests record messages through `AppTasks.onPost` (as they are posted), which fixed the old
 flakes where the UI consumed a snackbar message before the tests' collector saw it.
 `ScalePerformanceTest` now times the fastest of 5 runs after a full warm-up; `analyze` is ~90–130 ms for
 1,500 rides and linear (ratio ~2.4) since the "what worked" window loop and rolling median stopped
@@ -235,7 +242,7 @@ app** (an uninstall would delete their on-phone rides). v0.1.0 was signed with a
 key (`0128a4c5…3a7ff0`) that no longer exists, so moving to v0.2.0 needed one uninstall + re-sync.
 
 **Releasing an APK:** bump `versionCode` and `versionName` in `app/build.gradle.kts` for every APK you hand
-over (now `versionCode = 12`, `versionName = "0.3.6"`), build it signed with the owner's key (above), and
+over (now `versionCode = 13`, `versionName = "0.3.7"`), build it signed with the owner's key (above), and
 copy it to the project's `releases/` folder as `cyclelab-v<versionName>-debug.apk`. Cloud builds need
 network access to `dl.google.com`; check with `curl -sI https://dl.google.com` before starting.
 

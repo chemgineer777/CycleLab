@@ -36,7 +36,19 @@ data class ResponseRide(
     val decouplingPct: Double? = null,
     /** Watts lost per hour at constant HR (durability, "power for longer"). Lower is better. */
     val powerFadeWPerH: Double? = null,
-)
+    /**
+     * Real hours in each power zone ([ZoneDose]); when set, this (weighted by [ZoneDose.WEIGHT]) is the
+     * training dose instead of the whole ride under [type].
+     */
+    val zoneHours: Map<TrainingType, Double>? = null,
+) {
+    /** The training dose, in aerobic-equivalent hours per slot; null for rides without power. */
+    fun dose(): Map<TrainingType, Double>? =
+        zoneHours?.mapValues { (t, h) -> h * (ZoneDose.WEIGHT[t] ?: 1.0) } ?: type?.let { mapOf(it to hours) }
+
+    /** Real hours per slot (zone time, or the whole ride under its type). */
+    fun realHours(): Map<TrainingType, Double>? = zoneHours ?: type?.let { mapOf(it to hours) }
+}
 
 /** The four ways a ride shows fitness. Each is standardised so they can be averaged into one score. */
 @Serializable
@@ -51,9 +63,13 @@ enum class Outcome(val label: String, val unit: String, val higherIsBetter: Bool
 @Serializable
 data class TypeResponse(
     val type: TrainingType,
-    /** Your average hours per week of this training. */
+    /** Your average real hours per week of this training (time in the zone when the dose is [ZoneDose]). */
     val meanHoursPerWeek: Double,
-    /** Change in the composite performance score (in SDs of ride-to-ride variation) per extra h/week. */
+    /**
+     * Change in the composite performance score (in SDs of ride-to-ride variation) per extra h/week of
+     * dose. With [ZoneDose] the unit is an aerobic-equivalent hour (one hour aerobic, 15 min sweet spot,
+     * 7.5 min threshold, 5 min VO2max, 4 min anaerobic), so contrasts compare kinds for the same load.
+     */
     val scorePerHourWeek: Double,
     /**
      * Standard error of [scorePerHourWeek]: the larger of a block bootstrap (8-week blocks) and the
@@ -235,7 +251,7 @@ object ResponseModel {
         val firstDay = sorted.first().day
         val lastDay = sorted.last().day
         val types = TrainingType.entries.filter { t ->
-            sorted.filter { it.type == t }.sumOf { it.hours } >= 5.0
+            sorted.sumOf { it.dose()?.get(t) ?: 0.0 } >= 5.0
         }
         if (types.isEmpty()) return null
 
@@ -314,7 +330,7 @@ object ResponseModel {
             val sameSign = samples.count { (it > 0) == (est > 0) }.toDouble() / samples.size.coerceAtLeast(1)
             TypeResponse(
                 type = t,
-                meanHoursPerWeek = sorted.filter { it.type == t }.sumOf { it.hours } / totalWeeks,
+                meanHoursPerWeek = sorted.sumOf { it.realHours()?.get(t) ?: 0.0 } / totalWeeks,
                 scorePerHourWeek = est,
                 scoreStdErr = se,
                 scoreLow80 = est - 1.2816 * se,
@@ -502,9 +518,9 @@ object ResponseModel {
                 for (r in rides) {
                     val d = (r.day - firstDay).toInt()
                     tss[d] += r.tss; all[d] += r.hours
-                    val t = types.indexOf(r.type)
-                    if (t >= 0) hours[t][d] += r.hours
-                    else if (r.type == null) unclassified[d] += r.hours
+                    val byType = r.dose()
+                    if (byType == null) unclassified[d] += r.hours
+                    else for ((type, h) in byType) { val t = types.indexOf(type); if (t >= 0) hours[t][d] += h }
                 }
                 fun varies(xs: List<Double>) = xs.size >= 10 && sd(xs) > 1e-6
                 val conds = buildList {

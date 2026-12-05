@@ -187,4 +187,22 @@ object ResponseSim {
             )
         }
     }
+
+    /**
+     * The same rides with time in each power zone ([ResponseRide.zoneHours]) as the app's dose: every
+     * ride has some time in each zone, and a session of a type adds 25-45% of its hours in that zone.
+     * The true effects stay defined on session type, so this tilts responder tests toward labels.
+     */
+    fun withZoneTime(rides: List<ResponseRide>, seed: Int): List<ResponseRide> {
+        val rnd = Random(seed * 104729 + 3)
+        return rides.map { r ->
+            if (r.type == null) return@map r
+            val h = r.hours; val f = 0.25 + 0.2 * rnd.nextDouble()
+            var ss = h * (0.08 + 0.12 * rnd.nextDouble()); var thr = h * 0.03 * rnd.nextDouble(); var vo2 = h * 0.02 * rnd.nextDouble()
+            val ana = h * 0.01 * rnd.nextDouble()
+            when (r.type) { TEMPO_SWEET_SPOT -> ss += h * f; THRESHOLD -> thr += h * f; VO2MAX -> vo2 += h * f * 0.6; else -> {} }
+            r.copy(zoneHours = mapOf(ENDURANCE to (h - ss - thr - vo2 - ana).coerceAtLeast(0.0), TEMPO_SWEET_SPOT to ss,
+                THRESHOLD to thr, VO2MAX to vo2, TrainingType.RACING to ana))
+        }
+    }
 }

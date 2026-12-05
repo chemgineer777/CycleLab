@@ -12,6 +12,26 @@ file paths, test output and error messages exactly as they were; don't paraphras
 - **Rejected approaches:** what was tried and why it was dropped.
 - **Open questions for the owner:**
 
+## 2026-12-05 09:10 UTC — `claude/project-thread-rt180a` (v0.3.7)
+
+- **Goal (owner):** "If I am getting fitter from training, why can it not determine what type of efforts make
+  this happen faster? Is it better if you limit the analysis to fewer types of efforts?" plus "Did the minutes
+  in zone do poorly because it didnt weight the zone by its intensity" and "What if you ignore all data without
+  power". Owner picked "Intensity-weighted zone time" on a decision card after the experiments below.
+- **Experiments (owner's data, hl 365, same folds; unseen-week skill):** labels +8.53%; 5 content buckets
+  +7.56%; 3 buckets +6.88%; zone time whole ride +5.54%, weighted 1/4/8/12/15 **+9.85%**; sustained-only
+  +2.63%, weighted +6.67%; labels without no-power rides +7.02% (587 of 1345 rides kept); 5 buckets without
+  no-power +7.11%. Nothing graded in any. Last 12 months: labels skill 14.0% (VO2max t 2.94, tempo t 3.96 =
+  early signs), weighted zone time 29.3% (nothing stands out). Null sims (100 seasons, simulated zone time):
+  weighted zone drift 5/6%, by-feel 7/6% vs labels 5/5% and 16/9% (types / intensity contrasts). Responder
+  sim (threshold 0.6, 3 years, truth on labels): labels 9/20, weighted zone 6/20, sustained 14/20, 3 buckets 1/20.
+  Scratch code: project `experiments/dose-variants-2026-12-05.patch` + `DoseVariantsTest-2026-12-05.kt`.
+- **Done:** `response/ZoneDose.kt`, `ResponseRide.zoneHours` + `dose()`/`realHours()`,
+  `FitnessAnalyzer.responseRides` fills zone time from `powerHist30s` and the ride's FTP; texts in report, coach,
+  CLI and `CoachScreen` say zones / same training load; `ZoneDoseTest`; zone-time calibration tests (drift 6%
+  types / 2% contrasts; by feel 11% / 1%). No ANALYSIS_VERSION change. versionCode 13 / "0.3.7".
+  Core 225 pass, app 208 pass. CLI on owner's data: skill +9.9%, nothing graded, last 12 months nothing stands out.
+
 ## 2026-12-05 03:30 UTC — `claude/project-thread-rt180a` (v0.3.6)
 
 - **Goal (owner):** "I dont understand how it can find no trend ... after 5 years and 2000 hours. Would it

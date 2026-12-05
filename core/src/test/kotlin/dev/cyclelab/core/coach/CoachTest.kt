@@ -94,7 +94,7 @@ class CoachTest {
         assertTrue(share(personal, TrainingType.THRESHOLD) > share(neutral, TrainingType.THRESHOLD), "threshold up: ${neutral.week.mix} -> ${personal.week.mix}")
         assertTrue(share(personal, TrainingType.VO2MAX) < share(neutral, TrainingType.VO2MAX), "VO2max down: ${neutral.week.mix} -> ${personal.week.mix}")
         assertEquals(i.sumOf { share(neutral, it) }, i.sumOf { share(personal, it) }, 1e-6, "total intensity unchanged")
-        assertTrue(personal.notes.any { "What works for you: hour for hour, threshold" in it }, personal.notes.joinToString("\n"))
+        assertTrue(personal.notes.any { "What works for you: for the same training load, time at threshold" in it }, personal.notes.joinToString("\n"))
         // An early sign is shown but never acted on.
         val leaning = model.copy(contrasts = model.contrasts.map { if (it.evidence.graded) it.copy(evidence = Evidence.LEANING) else it },
             responses = model.responses.map { if (it.evidence.graded) it.copy(evidence = Evidence.LEANING) else it })
