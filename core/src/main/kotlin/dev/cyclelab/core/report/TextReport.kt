@@ -1,5 +1,6 @@
 package dev.cyclelab.core.report
 
+import dev.cyclelab.core.insights.Evidence
 import dev.cyclelab.core.coach.CoachReport
 import dev.cyclelab.core.coach.FindingKind
 import dev.cyclelab.core.coach.SessionStatus
@@ -159,11 +160,14 @@ object TextReport {
         c.notes.forEach { appendLine("  • $it") }
 
         if (c.responses.isNotEmpty()) {
-            appendLine("\n  What works for you (fitness gain per extra hour in a 4-week block, weighted for ${c.goal.label.lowercase()}):")
-            appendLine(row("  Training", "%/hour", "%/100 TSS", "Evidence", "Last 12 wk", width = 13))
+            appendLine("\n  What works for you (aerobic fitness per extra hour a week, from the training-response model):")
+            appendLine(row("  Training", "score/h·wk", "EF %/h·wk", "Evidence", "Last 12 wk", width = 13))
             c.responses.forEach {
-                appendLine(row("  " + it.type.label, it.perHourPct?.signed2() ?: "-", it.per100TssPct?.signed2() ?: "-",
+                appendLine(row("  " + it.type.label, it.scorePerHourWeek?.signed2() ?: "-", it.efficiencyPctPerHourWeek?.signed2() ?: "-",
                     it.evidence.label, "${it.recentHours.f1()} h", width = 13))
+            }
+            c.contrasts.filter { it.evidence != Evidence.UNCLEAR }.forEach {
+                appendLine("    ${it.better.label} over ${it.worse.label}, hour for hour: ${it.scorePerHourWeek.signed2()} ±${it.scoreStdErr.f2()} (${it.evidence.label.lowercase()})")
             }
         }
 

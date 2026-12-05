@@ -1,0 +1,73 @@
+package dev.cyclelab.core.response
+
+import dev.cyclelab.core.insights.Evidence
+import dev.cyclelab.core.metrics.TrainingType
+import kotlin.math.sqrt
+import kotlin.test.Test
+import kotlin.test.assertTrue
+
+/**
+ * False-alarm rate of the training-response model over 100 simulated riders per scenario (blind
+ * review, 2026-12-05: 6-12 seasons can't tell a 5% false-alarm rate from a 30% one). Training does
+ * nothing in any of these riders; every graded finding is a false alarm.
+ *
+ * Results when written (100 seasons each; 95% Wilson interval):
+ * - drifting form, random training: 4% of seasons grade some type (2-10%), 4% grade a contrast
+ *   between intensity types (2-10%);
+ * - training by feel (intervals when form is up, easy or nothing when it's down or ill): 18% grade
+ *   some type (12-27%) - choosing training by form biases single-type effects, which no adjustment
+ *   here removes - but only 7% grade an intensity contrast (3-14%), because feeling good leads to
+ *   intervals of any kind. That's why the coach acts on intensity contrasts only.
+ * Before the placebo rotated fatigue and volume with the training calendar and "possible" needed
+ * p ≤ 0.05, the same scenarios gave 11-17% and 22-30% for single types.
+ */
+class ResponseCalibrationTest {
+    private val intensity = setOf(TrainingType.TEMPO_SWEET_SPOT, TrainingType.THRESHOLD, TrainingType.VO2MAX)
+
+    private class Rate(val seasons: Int, val types: Int, val intensityContrasts: Int) {
+        fun pct(k: Int) = 100.0 * k / seasons
+        /** 95% Wilson interval, in %. */
+        fun ci(k: Int): String {
+            val n = seasons.toDouble(); val p = k / n; val z = 1.96
+            val c = (p + z * z / (2 * n)) / (1 + z * z / n)
+            val h = z * sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / (1 + z * z / n)
+            return "%.0f-%.0f%%".format(100 * (c - h), 100 * (c + h))
+        }
+        override fun toString() = "$seasons seasons: type graded in $types (${ci(types)}), intensity contrast graded in $intensityContrasts (${ci(intensityContrasts)})"
+    }
+
+    private fun rate(seasons: List<() -> List<ResponseRide>>): Rate {
+        var n = 0; var types = 0; var pairs = 0
+        for (s in seasons) {
+            val r = ResponseModel.analyze(s()) ?: continue
+            n++
+            if (r.responses.any { it.evidence != Evidence.UNCLEAR }) types++
+            if (r.contrasts.any { it.evidence != Evidence.UNCLEAR && it.better in intensity && it.worse in intensity }) pairs++
+        }
+        return Rate(n, types, pairs)
+    }
+
+    /** Form drifts at random, the training mix changes at random: ≤10% false alarms of either kind. */
+    @Test fun driftingForm_falseAlarmsAtMostTenPercent() {
+        val r = rate((1..50).map { s -> { ResponseSim.season(1000 + s, emptyMap(), weeks = 78, drift = 0.06) } } +
+            (1..50).map { s -> { ResponseSim.season(2000 + s, emptyMap(), weeks = 156, drift = 0.06) } })
+        println("drifting form: $r")
+        assertTrue(r.seasons >= 95, "$r")
+        assertTrue(r.pct(r.types) <= 10.0, "single-type false alarms: $r")
+        assertTrue(r.pct(r.intensityContrasts) <= 10.0, "intensity-contrast false alarms: $r")
+    }
+
+    /**
+     * The rider trains by feel and gets ill now and then. The coach's evidence (intensity contrasts)
+     * must stay ≤10%; single-type grades are biased by this and are held to ≤20% (shown in the report
+     * with the caveat that they're associations, never used by the coach).
+     */
+    @Test fun trainingByFeel_coachEvidenceAtMostTenPercent() {
+        val r = rate((1..50).map { s -> { ResponseSim.byFeel(3000 + s, weeks = 104) } } +
+            (1..50).map { s -> { ResponseSim.byFeel(4000 + s, weeks = 156) } })
+        println("training by feel: $r")
+        assertTrue(r.seasons >= 95, "$r")
+        assertTrue(r.pct(r.intensityContrasts) <= 10.0, "intensity-contrast false alarms: $r")
+        assertTrue(r.pct(r.types) <= 20.0, "single-type false alarms: $r")
+    }
+}

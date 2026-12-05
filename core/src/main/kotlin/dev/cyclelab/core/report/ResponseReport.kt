@@ -55,6 +55,8 @@ data class MarkerSection(
     val featuresTested: Int,
     val best: TrainingBlock?,
     val worst: TrainingBlock?,
+    /** Best-effort marker: shown as a trend, never used to judge training (see [MarkerInsight.madeByHardEfforts]). */
+    val madeByHardEfforts: Boolean = false,
 )
 
 /** Change in the marker (%) per hour of this training type in a 4-week block, ±95% CI half-width. */
@@ -133,19 +135,23 @@ object ResponseReportBuilder {
             typeEffects = m.typeEffects.map { TypeRow(it.type.label, it.perHourPct, 1.96 * it.stdErrPct, it.meanHoursPerBlock, it.evidence) },
             correlations = cors, featuresTested = tested,
             best = m.bestBlocks.firstOrNull(), worst = m.worstBlocks.firstOrNull(),
+            madeByHardEfforts = m.madeByHardEfforts,
         )
     }
 
     private fun verdict(markers: List<MarkerSection>): String {
-        val usable = markers.filter { it.blocks >= 8 }
-        if (usable.isEmpty()) return "There isn't enough history yet to say what works for you: it needs roughly 3 months or more of rides with power and heart rate."
+        val enough = markers.filter { it.blocks >= 8 }
+        if (enough.isEmpty()) return "There isn't enough history yet to say what works for you: it needs roughly 3 months or more of rides with power and heart rate."
+        // eFTP and 5-min power are produced by the hard sessions themselves, so they never decide this.
+        val usable = enough.filter { !it.madeByHardEfforts }
+        if (usable.isEmpty()) return "Only eFTP and 5-min power have enough history so far, and interval sessions produce those numbers themselves, so they can't show which training worked. Aerobic efficiency needs more steady rides with power and heart rate."
         data class Lead(val marker: String, val row: TypeRow)
         val leads = usable.flatMap { m -> m.typeEffects.filter { it.evidence != Evidence.UNCLEAR }.map { Lead(m.name, it) } }
             .sortedWith(compareBy<Lead>({ it.row.evidence.ordinal }, { -abs(it.row.perHourPct) }))
         val sigCors = usable.sumOf { m -> m.correlations.count { it.significant } }
         if (leads.isEmpty() && sigCors == 0) {
             val blocks = usable.maxOf { it.independentBlocks }
-            return "No kind of training stands out yet. Across about $blocks independent 4-week blocks, every difference is small enough to be chance, so the coach sticks to standard periodisation for now."
+            return "No kind of training stands out yet. Across about $blocks independent 4-week blocks, every difference is small enough to be chance."
         }
         if (leads.isEmpty()) return "A few training features track your gains (see the correlations), but no single kind of training has a measurable return per hour yet."
         val top = leads.first()
@@ -201,7 +207,7 @@ object ResponseReportBuilder {
         }
         // Best-effort markers.
         out += TrustNote(TrustLevel.WARN, "eFTP and 5-min power only move when you go hard",
-            "A block with hard efforts can look better partly because it revealed fitness rather than built it. Aerobic efficiency doesn't have this problem.")
+            "Interval sessions produce the very efforts these are measured from, so a block of intervals always looks good on them. They're shown as trends only and don't decide which training worked; the heart-rate and efficiency markers do.")
         val indoorShare = rides.count { it.indoor }.toDouble() / rides.size
         if (indoorShare > 0.15) out += TrustNote(TrustLevel.OK, "${Num.fixed(indoorShare * 100, 0)}% of rides indoors",
             "Efficiency is corrected for indoor riding, heat and intensity before it's compared.")

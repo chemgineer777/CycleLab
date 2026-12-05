@@ -71,6 +71,24 @@ data class TypeResponse(
     val evidence: Evidence,
 )
 
+/**
+ * One kind of training against another, hour for hour: the difference in their effects on the
+ * composite score, with the same uncertainty and grading as a single effect (bootstrap and placebo
+ * spread of the *difference*, family-wise placebo p across every pair). "Most efficient" is a claim
+ * about a contrast, so this is what the coach acts on.
+ */
+@Serializable
+data class TypeContrast(
+    val better: TrainingType,
+    val worse: TrainingType,
+    /** Score gained per h/week moved from [worse] to [better] (≥ 0). */
+    val scorePerHourWeek: Double,
+    val scoreStdErr: Double,
+    /** Family-wise placebo p: how often a shifted calendar gives any pair a difference this far out. */
+    val placeboP: Double,
+    val evidence: Evidence,
+)
+
 @Serializable
 data class ResponseValidation(
     /** Forward-chained folds: train on everything before, predict the next 4 weeks. */
@@ -97,6 +115,8 @@ data class ResponseModelReport(
     /** Change in the modelled score over the last 12 weeks, and how much the model attributes to training. */
     val scoreChange12w: Double?,
     val notes: List<String>,
+    /** Every pair of kinds of training, hour for hour (see [TypeContrast]). */
+    val contrasts: List<TypeContrast> = emptyList(),
 ) {
     /** Effects are only worth showing when the model beat the baseline on weeks it hadn't seen. */
     val trustworthy: Boolean get() = (validation?.skill ?: 0.0) > 0.0 && (validation?.folds ?: 0) >= 3
@@ -141,6 +161,12 @@ object ResponseModel {
     /** Placebo shifts stay at least this far from the real calendar. */
     private const val PLACEBO_MIN_SHIFT = 56
     private const val PLACEBO_MAX = 60
+    /**
+     * A graded effect (or contrast) must beat this family-wise placebo p. It used to be 0.10 for
+     * "possible" when the model validated; 100 random drifting seasons showed that let 13-17% of them
+     * report a finding, so both grades now need 0.05.
+     */
+    private const val MAX_PLACEBO_P = 0.05
     /** Below this unseen-week skill the model is doing worse than ignoring training, and shows nothing. */
     private const val MIN_SKILL = -0.03
     private const val BLOCK_DAYS = 28
@@ -253,12 +279,42 @@ object ResponseModel {
                 contribution12w = est * (fNow[i] - fThen[i]),
                 evidence = when {
                     skillBad -> Evidence.UNCLEAR
-                    skillOk && tStat >= 2.5 && sameSign >= 0.95 && pFamily <= 0.05 -> Evidence.CLEAR
-                    tStat >= 1.5 && sameSign >= 0.85 && pFamily <= (if (skillOk) 0.10 else 0.05) -> Evidence.POSSIBLE
+                    skillOk && tStat >= 2.5 && sameSign >= 0.95 && pFamily <= MAX_PLACEBO_P -> Evidence.CLEAR
+                    tStat >= 1.5 && sameSign >= 0.85 && pFamily <= MAX_PLACEBO_P -> Evidence.POSSIBLE
                     else -> Evidence.UNCLEAR
                 },
             )
         }.sortedByDescending { it.scorePerHourWeek }
+
+        // ---- Contrasts: one kind of training instead of another, hour for hour ----------------------
+        val pairs = (0 until nT).flatMap { i -> (i + 1 until nT).map { j -> i to j } }
+        val pairNullSd = pairs.map { (i, j) ->
+            if (placebo.size >= 10) sqrt(placebo.sumOf { (it[i] - it[j]).let { d -> d * d } } / placebo.size) else Double.NaN
+        }
+        val contrasts = pairs.mapIndexed { k, (i, j) ->
+            val diff = fit.composite[i] - fit.composite[j]
+            val samples = draws.map { it[i] - it[j] }
+            val nsd = pairNullSd[k]
+            val se = maxOf(sd(samples), nsd.takeIf { !it.isNaN() } ?: 0.0)
+            val tStat = if (se > 0) abs(diff) / se else 0.0
+            val sameSign = samples.count { (it > 0) == (diff > 0) }.toDouble() / samples.size.coerceAtLeast(1)
+            val pFamily = if (placebo.size < 10 || pairNullSd.any { it.isNaN() || it <= 0 }) 1.0 else {
+                val z = abs(diff) / nsd
+                val hits = placebo.count { pl -> pairs.indices.maxOf { q -> abs(pl[pairs[q].first] - pl[pairs[q].second]) / pairNullSd[q] } >= z }
+                (hits + 1.0) / (placebo.size + 1.0)
+            }
+            TypeContrast(
+                better = if (diff >= 0) types[i] else types[j],
+                worse = if (diff >= 0) types[j] else types[i],
+                scorePerHourWeek = abs(diff), scoreStdErr = se, placeboP = pFamily,
+                evidence = when {
+                    skillBad -> Evidence.UNCLEAR
+                    skillOk && tStat >= 2.5 && sameSign >= 0.95 && pFamily <= MAX_PLACEBO_P -> Evidence.CLEAR
+                    tStat >= 1.5 && sameSign >= 0.85 && pFamily <= MAX_PLACEBO_P -> Evidence.POSSIBLE
+                    else -> Evidence.UNCLEAR
+                },
+            )
+        }.sortedWith(compareBy<TypeContrast>({ it.evidence.ordinal }, { -it.scorePerHourWeek }))
 
         val scoreByDay = usable.mapNotNull { i -> fit.adjustedScore(sorted[i], rows, i)?.let { sorted[i].day to it } }
         val recent = scoreByDay.filter { it.first > lastDay - 28 }.map { it.second }
@@ -281,6 +337,7 @@ object ResponseModel {
             validation = validation,
             scoreChange12w = change,
             notes = notes,
+            contrasts = contrasts,
         )
     }
 
@@ -312,11 +369,16 @@ object ResponseModel {
     ) {
         enum class Cond { INDOOR, IF, TEMP, HOURS, CLIMB }
 
-        /** The same history with the training calendar rotated by [days] (fatigue and volume kept). */
+        /** The same history with the training calendar (and everything built from it) rotated by [days]. */
         fun shifted(days: Int): Design {
             val n = hoursByDay[0].size
-            val rot = Array(hoursByDay.size) { t -> DoubleArray(n) { d -> hoursByDay[t][(d - days).mod(n)] } }
-            return Design(types, firstDay, rot, tssByDay, allHoursByDay, unclassifiedByDay, condCols)
+            fun rot(xs: DoubleArray) = DoubleArray(n) { d -> xs[(d - days).mod(n)] }
+            val types = Array(hoursByDay.size) { t -> rot(hoursByDay[t]) }
+            // Fatigue, older volume and riding without power are built from the same rides as the type
+            // hours, so they move with them: rotating them together keeps that overlap in the placebo
+            // fits too. Rotating the type hours alone made placebo effects look steadier than real ones
+            // (blind review, 2026-12-05): with 100 random seasons, false findings fell from 17% to 12%.
+            return Design(this.types, firstDay, types, rot(tssByDay), rot(allHoursByDay), rot(unclassifiedByDay), condCols)
         }
 
         fun trainingAt(day: Long): DoubleArray = DoubleArray(types.size) { t -> kernelSum(hoursByDay[t], day) }

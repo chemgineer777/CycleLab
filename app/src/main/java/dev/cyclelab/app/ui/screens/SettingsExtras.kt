@@ -44,7 +44,8 @@ import kotlin.math.roundToInt
 fun FtpHistoryCard(a: AthleteSettings, onSave: (FtpEntry) -> Unit, onDelete: (Long) -> Unit) {
     var adding by rememberSaveable { mutableStateOf(false) }
     SectionCard("FTP history", subtitle = "FTPs from tests over time. Each applies from its date until the next, so older rides are scored against the FTP you had then.") {
-        if (a.ftpOverride != null) Explainer("A fixed FTP (${Fmt.f0(a.ftpOverride)} W) is set above and is used for every ride. Clear it to use this history.")
+        if (a.ftpOverride != null) Explainer(a.ftpOverrideFromDay?.let { "The FTP set above (${Fmt.f0(a.ftpOverride)} W) is used for rides from ${Fmt.fullDate(it)}. Older rides use this history, or the estimate from your rides if it's empty." }
+            ?: "A fixed FTP (${Fmt.f0(a.ftpOverride)} W) is set above and is used for every ride. Clear it to use this history.")
         val entries = a.ftpHistory.sortedByDescending { it.epochDay }
         if (entries.isEmpty()) Explainer("No entries: FTP is estimated from your rides.")
         entries.forEach { e ->

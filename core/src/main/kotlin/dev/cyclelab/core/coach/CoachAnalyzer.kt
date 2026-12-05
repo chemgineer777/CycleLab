@@ -6,6 +6,8 @@ import dev.cyclelab.core.fitness.FitnessReport
 import dev.cyclelab.core.fitness.TrendPoint
 import dev.cyclelab.core.insights.Evidence
 import dev.cyclelab.core.metrics.TrainingType
+import dev.cyclelab.core.response.ResponseModel
+import dev.cyclelab.core.response.TypeContrast
 import dev.cyclelab.core.util.EpochDays
 import dev.cyclelab.core.wellness.Readiness
 import dev.cyclelab.core.wellness.ReadinessAnalyzer
@@ -22,15 +24,18 @@ import kotlin.math.sqrt
 /**
  * The coach: turns the analysis into advice for this athlete.
  *
- * 1. **What works for you** - per kind of training, the fitness gain per hour in your own history
- *    ([dev.cyclelab.core.insights.TypeEffect]), weighted by the markers that matter for your goal.
+ * 1. **What works for you** - from the training-response model ([ResponseModel]): per kind of
+ *    training, the change in aerobic fitness on steady rides per extra hour a week, and - what the
+ *    plan acts on - graded contrasts between two intensity types hour for hour ([TypeContrast]).
+ *    Best-effort markers (eFTP, 5-min power) never judge training: the intervals produce them.
  * 2. **Where you are in the season** - phase from the next A (or B) event: base, build, peak, taper.
  * 3. **Load** - weekly TSS for a safe CTL ramp, projected forward to the event (fitness and form on the day).
  * 4. **Limiters** - your profile vs the demands of the event/goal (long-ride readiness, durability,
  *    VO2max and anaerobic power relative to threshold, consistency).
  * 5. **This week** - hours, mix and sessions with target watts. The mix starts from standard
- *    periodisation for the phase and goal; personal evidence only shifts time between intensity types,
- *    and only when it is at least "possible", so noise can't send you off doing nothing but VO2max.
+ *    periodisation for the phase and goal; personal evidence only shifts time from one intensity type
+ *    to another, and only when that contrast is at least "possible", so noise can't send you off doing
+ *    nothing but VO2max.
  */
 object CoachAnalyzer {
     /** Plan around this event when it's at most this far out. */
@@ -59,8 +64,11 @@ object CoachAnalyzer {
         val daysToTarget = target?.let { it.epochDay - today }
         val phase = if (justRaced != null) Phase.RECOVERY else phaseAt(target, daysToTarget)
 
-        val responses = responses(report, rides, focus, today)
-        val personalised = responses.any { it.evidence != Evidence.UNCLEAR && it.perHourPct != null }
+        val responses = responses(report, rides, today)
+        val contrasts = intensityContrasts(report)
+        // Personal evidence shapes the mix only where the mix is still being built (not in a taper or recovery).
+        val applied = if (phase == Phase.RECOVERY || phase == Phase.TAPER) emptyList() else contrasts.filter { it.evidence != Evidence.UNCLEAR }
+        val personalised = applied.isNotEmpty()
 
         val ftp = report.current.ftp
         val tssPerHour = recentTssPerHour(rides, today)
@@ -72,7 +80,7 @@ object CoachAnalyzer {
         val capHours = settings.weeklyHoursAvailable ?: (usualHours * 1.15).let { if (achieved != null) minOf(it, achieved) else it }
         val load = loadPlan(report, phase, target, events, today, tssPerHour, capHours * tssPerHour / 7)
         val findings = findings(report, rides, focus, target, phase, today)
-        val planned = weekPlan(rides, settings, phase, focus, target, responses, load, ftp, today, tssPerHour, usualHours, capHours)
+        val planned = weekPlan(rides, settings, phase, focus, target, applied, load, ftp, today, tssPerHour, usualHours, capHours)
         // Today counts as day one unless you've already ridden today.
         val startDay = if (rides.any { it.day == today }) today + 1 else today
         val week = planned.copy(
@@ -88,10 +96,10 @@ object CoachAnalyzer {
         val outlooks = upcoming.filter { it.epochDay - today <= A_HORIZON_DAYS }.map { outlook(it, today, load) }
 
         val notes = listOfNotNull(readiness?.let { readinessNote(it, week, today) }) +
-            notes(phase, target, daysToTarget, justRaced, focus, responses, personalised, report, load, week, findings, outlooks) +
+            notes(phase, target, daysToTarget, justRaced, focus, contrasts, personalised, report, load, week, findings, outlooks) +
             compliance.notes.take(1)
         val caveats = buildList {
-            add("\"What works for you\" compares 4-week blocks of your own history: it's an association, not proof, and needs roughly 4+ months of rides with power and heart rate.")
+            add("\"What works for you\" comes from the training-response model: it judges training by aerobic fitness on steady rides (efficiency, heart rate at a fixed power, drift, power fade), not by sprint or all-out power. It's an association in your own history, not proof, and needs about 5 months and 60 rides with power and heart rate - usually several years before one kind of training clearly beats another.")
             add("Plans and projections assume you ride roughly as planned; they're recalculated every time new rides arrive.")
             if (!personalised) add("Until your history shows a clear pattern, the plan follows standard periodisation for your goal and phase.")
         }
@@ -100,6 +108,7 @@ object CoachAnalyzer {
             notes = notes, responses = responses, personalised = personalised, load = load, week = week,
             findings = findings, upcoming = outlooks, caveats = caveats,
             readiness = readiness, compliance = compliance.takeIf { it.current != null || it.history.isNotEmpty() },
+            contrasts = contrasts,
         )
     }
 
@@ -136,58 +145,36 @@ object CoachAnalyzer {
 
     // ---- What works for you ---------------------------------------------------------------------
 
-    /** How much each fitness marker matters for a goal. */
-    fun markerWeights(focus: GoalFocus): Map<String, Double> {
-        val (eftp, ae, p5) = when (focus) {
-            GoalFocus.GENERAL_FITNESS -> Triple(1.0, 1.0, 0.5)
-            GoalFocus.GRAN_FONDO -> Triple(1.0, 1.0, 0.3)
-            GoalFocus.ULTRA -> Triple(0.5, 1.0, 0.1)
-            GoalFocus.ROAD_RACE -> Triple(1.0, 0.5, 1.0)
-            GoalFocus.CRITERIUM -> Triple(0.5, 0.3, 1.0)
-            GoalFocus.TIME_TRIAL -> Triple(1.0, 0.5, 0.3)
-            GoalFocus.CLIMBING -> Triple(1.0, 0.3, 0.8)
-            GoalFocus.GRAVEL -> Triple(1.0, 0.8, 0.6)
-        }
-        return mapOf("eFTP" to eftp, "Aerobic efficiency" to ae, "5-min power" to p5)
+    /**
+     * How much aerobic fitness (what the training-response model measures) matters for a goal. It
+     * scales how far personal evidence may shift the mix: an hour-for-hour win in aerobic fitness says
+     * little about sprinting, so for a criterium it nudges the plan only slightly.
+     */
+    fun aerobicWeight(focus: GoalFocus): Double = when (focus) {
+        GoalFocus.GENERAL_FITNESS, GoalFocus.GRAN_FONDO, GoalFocus.ULTRA -> 1.0
+        GoalFocus.GRAVEL -> 0.8
+        GoalFocus.ROAD_RACE, GoalFocus.TIME_TRIAL -> 0.5
+        GoalFocus.CRITERIUM, GoalFocus.CLIMBING -> 0.3
     }
 
-    private fun responses(report: FitnessReport, rides: List<DatedRide>, focus: GoalFocus, today: Long): List<TypeResponse> {
-        val weights = markerWeights(focus)
+    /** Per kind of training, as the training-response model sees it (descriptive; the plan uses contrasts). */
+    private fun responses(report: FitnessReport, rides: List<DatedRide>, today: Long): List<TypeResponse> {
+        val model = report.trainingResponse
         val recent = rides.filter { it.day > today - 84 }
         return TrainingType.entries.mapNotNull { t ->
-            val effects = report.insights.markers.mapNotNull { m ->
-                val w = weights[m.marker] ?: return@mapNotNull null
-                m.typeEffects.firstOrNull { it.type == t }?.let { Triple(m.marker, w, it) }
-            }
             val recentHours = recent.filter { TrainingType.of(it.metrics.sessionType) == t }.sumOf { it.summary.movingSec } / 3600.0
-            val everRidden = rides.any { TrainingType.of(it.metrics.sessionType) == t }
-            if (effects.isEmpty()) {
-                return@mapNotNull if (everRidden) TypeResponse(t, null, null, Evidence.UNCLEAR, recentHours) else null
+            val m = model?.responses?.firstOrNull { it.type == t }
+            when {
+                m != null -> TypeResponse(t, m.scorePerHourWeek, m.scoreStdErr, m.efficiencyPctPerHourWeek, m.evidence, recentHours)
+                rides.any { TrainingType.of(it.metrics.sessionType) == t } -> TypeResponse(t, null, null, null, Evidence.UNCLEAR, recentHours)
+                else -> null
             }
-            val sw = effects.sumOf { it.second }
-            val combined = effects.sumOf { it.second * it.third.perHourPct } / sw
-            val se = sqrt(effects.sumOf { (it.second * it.third.stdErrPct).let { v -> v * v } }) / sw
-            val tStat = if (se > 0 && !se.isNaN()) abs(combined) / se else 0.0
-            // A clear finding on a marker that matters for the goal counts even if others are unclear -
-            // provided it points the same way as the combined estimate.
-            val best = effects.filter { it.second >= 0.8 && Math.signum(it.third.perHourPct) == Math.signum(combined) }
-                .minByOrNull { it.third.evidence.ordinal }?.third?.evidence
-            val evidence = when {
-                tStat >= 2.5 -> Evidence.CLEAR
-                tStat >= 1.5 || best == Evidence.CLEAR -> Evidence.POSSIBLE
-                else -> Evidence.UNCLEAR
-            }
-            val tssH = effects.mapNotNull { it.third.tssPerHour }.takeIf { it.isNotEmpty() }?.average()
-            TypeResponse(
-                type = t,
-                perHourPct = combined,
-                per100TssPct = tssH?.takeIf { it > 0 }?.let { combined / it * 100 },
-                evidence = evidence,
-                recentHours = recentHours,
-                byMarker = effects.associate { it.first to it.third.perHourPct },
-            )
-        }.sortedWith(compareBy<TypeResponse>({ it.perHourPct == null }, { -(it.perHourPct ?: 0.0) }))
+        }.sortedWith(compareBy<TypeResponse>({ it.scorePerHourWeek == null }, { -(it.scorePerHourWeek ?: 0.0) }))
     }
+
+    /** The model's hour-for-hour contrasts between two intensity types: the only personal evidence the plan acts on. */
+    private fun intensityContrasts(report: FitnessReport): List<TypeContrast> =
+        report.trainingResponse?.contrasts.orEmpty().filter { it.better in INTENSITY && it.worse in INTENSITY }
 
     // ---- Load -------------------------------------------------------------------------------------
 
@@ -419,7 +406,7 @@ object CoachAnalyzer {
 
     private fun weekPlan(
         rides: List<DatedRide>, settings: AthleteSettings, phase: Phase, focus: GoalFocus,
-        target: TargetEvent?, responses: List<TypeResponse>, load: LoadPlan?, ftp: Double, today: Long, tssPerHour: Double,
+        target: TargetEvent?, applied: List<TypeContrast>, load: LoadPlan?, ftp: Double, today: Long, tssPerHour: Double,
         usualHours: Double, capHours: Double,
     ): WeekPlan {
         val rationale = ArrayList<String>()
@@ -446,24 +433,21 @@ object CoachAnalyzer {
             if (phase == Phase.BASE) mix[TrainingType.RACING] = 0.0
             normalise(mix)
         }
-        // ...then shift intensity time toward what has worked for you (redistribution only).
+        // ...then move intensity time from one type to another where your history clearly favours it,
+        // hour for hour (redistribution only: total intensity is unchanged).
         if (phase != Phase.RECOVERY && phase != Phase.TAPER) {
             val intensityTotal = INTENSITY.sumOf { mix.getValue(it) }
-            var changed = false
-            for (t in INTENSITY) {
-                val r = responses.firstOrNull { it.type == t } ?: continue
-                val p = r.perHourPct ?: continue
-                val k = when (r.evidence) { Evidence.CLEAR -> 0.5; Evidence.POSSIBLE -> 0.25; Evidence.UNCLEAR -> 0.0 }
-                if (k == 0.0) continue
-                mix[t] = mix.getValue(t) * (1 + k * Math.signum(p))
-                changed = true
-                rationale += if (p > 0) "More ${lower(t.label)}: in your history it has been followed by gains (${r.evidence.label.lowercase()} evidence, ${signed(p, 2)}% per hour)."
-                else "Less ${lower(t.label)}: in your history it hasn't paid off (${r.evidence.label.lowercase()} evidence, ${signed(p, 2)}% per hour)."
+            val weight = aerobicWeight(focus)
+            for (c in applied) {
+                val k = weight * when (c.evidence) { Evidence.CLEAR -> 0.5; Evidence.POSSIBLE -> 0.25; Evidence.UNCLEAR -> 0.0 }
+                mix[c.better] = mix.getValue(c.better) * (1 + k)
+                mix[c.worse] = mix.getValue(c.worse) * (1 - k)
+                rationale += "More ${lower(c.better.label)}, less ${lower(c.worse.label)}: hour for hour, ${lower(c.better.label)} has done more for your aerobic fitness (${c.evidence.label.lowercase()} evidence)."
             }
-            if (changed) {
+            if (applied.isNotEmpty()) {
                 val now = INTENSITY.sumOf { mix.getValue(it) }
                 if (now > 0) INTENSITY.forEach { mix[it] = mix.getValue(it) * intensityTotal / now }
-            } else rationale += "Intensity split follows standard ${phase.label.lowercase()}-phase guidance for ${focus.label.lowercase()} – your history doesn't yet show which kind of training works best for you."
+            } else rationale += "Intensity split follows standard ${phase.label.lowercase()}-phase guidance for ${focus.label.lowercase()} – your history doesn't yet show one kind of intensity beating another for you."
         }
 
         // Sessions.
@@ -627,7 +611,7 @@ object CoachAnalyzer {
 
     private fun notes(
         phase: Phase, target: TargetEvent?, daysTo: Long?, justRaced: TargetEvent?, focus: GoalFocus,
-        responses: List<TypeResponse>, personalised: Boolean, report: FitnessReport, load: LoadPlan?,
+        contrasts: List<TypeContrast>, personalised: Boolean, report: FitnessReport, load: LoadPlan?,
         week: WeekPlan, findings: List<CoachFinding>, outlooks: List<EventOutlook>,
     ): List<String> = buildList {
         when {
@@ -635,17 +619,13 @@ object CoachAnalyzer {
             target != null && daysTo != null -> add("${phase.label} phase – ${weeksDays(daysTo)} to ${target.name.ifBlank { "your event" }} (${target.priority.name}, ${dateFmt.format(LocalDate.ofEpochDay(target.epochDay))}). ${phase.description}.")
             else -> add("No target event – progressive training for ${focus.label.lowercase()}. Add an event to get a periodised plan with a taper.")
         }
-        val clearUp = responses.filter { it.evidence != Evidence.UNCLEAR && (it.perHourPct ?: 0.0) > 0 }
-        val clearDown = responses.filter { it.evidence != Evidence.UNCLEAR && (it.perHourPct ?: 0.0) < 0 }
-        if (clearUp.isNotEmpty()) {
-            val b = clearUp.first()
-            add("What works for you: ${lower(b.type.label)} has given you the most fitness per hour (${signed(b.perHourPct!!, 2)}% per hour in a 4-week block, ${b.evidence.label.lowercase()} evidence).")
+        contrasts.firstOrNull { it.evidence != Evidence.UNCLEAR }?.let { c ->
+            add("What works for you: hour for hour, ${lower(c.better.label)} has done more for your aerobic fitness than ${lower(c.worse.label)} (${c.evidence.label.lowercase()} evidence).")
         }
-        clearDown.firstOrNull()?.let { add("Less effective for you so far: ${lower(it.type.label)} (${signed(it.perHourPct!!, 2)}% per hour, ${it.evidence.label.lowercase()} evidence).") }
-        if (!personalised) {
-            val blocks = report.insights.markers.maxOfOrNull { it.windows } ?: 0
-            add(if (blocks < 8) "Not enough history yet to tell which training works best for you (needs ~4 months of rides with power and HR) – using standard periodisation for now."
-            else "Your history doesn't show one kind of training clearly beating the others – so the plan uses a standard balanced mix for your goal.")
+        if (!personalised && contrasts.none { it.evidence != Evidence.UNCLEAR }) {
+            val model = report.trainingResponse
+            add(if (model == null) "Not enough history yet to tell which training works best for you (needs about 5 months and 60 rides with power and heart rate) – using standard periodisation for now."
+            else "Your history doesn't show one kind of intensity clearly beating another – so the plan uses a standard balanced mix for your goal.")
         }
         if (load != null) {
             val tsb = load.tsb

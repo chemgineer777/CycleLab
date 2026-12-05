@@ -79,7 +79,13 @@ object ResponseReportHtml {
         }
         val leads = m.typeEffects.filter { it.evidence != Evidence.UNCLEAR }
         val passing = m.correlations.filter { it.significant }
-        if (leads.isEmpty() && passing.isEmpty()) {
+        if (m.madeByHardEfforts) {
+            // The intervals produce this number, so it can't say which training worked: trend only.
+            append("<p class=nothing>Shown as a trend only. ${esc(m.name)} comes from your hardest efforts, and interval sessions are where those efforts happen, so it would always favour intervals. It isn't used to judge which training worked.</p>")
+            append("<details><summary>Show the block numbers anyway</summary>")
+            correlations(m, m.correlations.take(8)); blocks(m)
+            append("</details>")
+        } else if (leads.isEmpty() && passing.isEmpty()) {
             // Nothing useful: say so in one line and keep the numbers out of the way.
             append("<p class=nothing>Nothing stands out for ${esc(m.name)} yet. No kind of training has a return per hour clear of the noise, and none of the ${m.featuresTested} training features passes the significance test.</p>")
             append("<details><summary>Show the numbers anyway</summary>")

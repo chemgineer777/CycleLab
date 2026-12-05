@@ -99,7 +99,8 @@ object FitnessAnalyzer {
 
         val latestDeviceFtp = rides.lastOrNull { it.deviceFtp != null }?.deviceFtp?.toDouble()
         val history = settings.ftpHistory.sortedBy { it.epochDay }
-        fun ftpAt(day: Long): Double = settings.ftpOverride
+        val overrideFrom = settings.ftpOverrideFromDay ?: Long.MIN_VALUE
+        fun ftpAt(day: Long): Double = settings.ftpOverride?.takeIf { day >= overrideFrom }
             ?: (history.lastOrNull { it.epochDay <= day } ?: history.firstOrNull())?.ftp
             ?: eftpAt(day)?.eftp ?: latestDeviceFtp ?: settings.fallbackFtp
 
@@ -152,7 +153,8 @@ object FitnessAnalyzer {
         val current = CurrentThresholds(
             ftp = currentFtp,
             ftpSource = when {
-                settings.ftpOverride != null -> "Set manually"
+                settings.ftpOverride != null && endDay >= overrideFrom ->
+                    settings.ftpOverrideFromDay?.let { "Set manually, used from ${LocalDate.ofEpochDay(it)}" } ?: "Set manually"
                 history.isNotEmpty() -> "From your FTP history"
                 latestCp != null -> "Estimated: ${latestCp.source}" + if (latestCp.cp != null) ", last $window days" else ""
                 latestDeviceFtp != null -> "From Garmin device settings"

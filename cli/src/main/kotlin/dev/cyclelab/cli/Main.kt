@@ -31,7 +31,9 @@ Usage: cyclelab <path>... [options]
 
 Options:
   --weight <kg>       Body weight (for W/kg and VO2max estimate)
-  --ftp <W>           Fix FTP instead of estimating it from your power curve
+  --ftp <W>           Fix FTP instead of estimating it from your power curve (every ride,
+                      or only from --ftp-from)
+  --ftp-from <date>   First day (YYYY-MM-DD) --ftp applies to; older rides use the estimate
   --maxhr <bpm>       Max heart rate (default: estimated)
   --lthr <bpm>        Threshold heart rate (default: estimated)
   --tz <zone>         Time zone for day boundaries, e.g. Europe/London (default: system)
@@ -83,6 +85,7 @@ private fun run(args: Array<String>) {
 
     val settings = AthleteSettings(
         ftpOverride = opts["ftp"]?.toDouble(),
+        ftpOverrideFromDay = opts["ftp-from"]?.let { java.time.LocalDate.parse(it).toEpochDay() },
         weightKg = opts["weight"]?.toDouble(),
         maxHrOverride = opts["maxhr"]?.toDouble(),
         thresholdHrOverride = opts["lthr"]?.toDouble(),

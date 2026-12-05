@@ -13,8 +13,15 @@ data class FtpEntry(val epochDay: Long, val ftp: Double)
 
 @Serializable
 data class AthleteSettings(
-    /** A single FTP to use for every ride. Takes precedence over [ftpHistory]. */
+    /**
+     * An FTP you set by hand. It applies from [ftpOverrideFromDay] onwards and takes precedence over
+     * [ftpHistory] there; older rides keep the FTP from your history or the estimate, so typing in
+     * today's FTP doesn't rescore years of training. With no start day it applies to every ride
+     * (tests and the command line's `--ftp`); the app always records the day you saved it.
+     */
     val ftpOverride: Double? = null,
+    /** First local day (epoch day) [ftpOverride] applies to; null = every ride. */
+    val ftpOverrideFromDay: Long? = null,
     /** Known FTP values over time (e.g. from tests); each applies from its date until the next. */
     val ftpHistory: List<FtpEntry> = emptyList(),
     val weightKg: Double? = null,

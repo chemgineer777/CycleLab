@@ -9,6 +9,11 @@ import dev.cyclelab.core.metrics.RideAnalyzer
 import dev.cyclelab.core.metrics.TrainingType
 import dev.cyclelab.core.model.RideSummary
 import dev.cyclelab.core.report.TextReport
+import dev.cyclelab.core.fitness.DatedRide
+import dev.cyclelab.core.metrics.AthleteThresholds
+import dev.cyclelab.core.metrics.ThresholdMetrics
+import dev.cyclelab.core.response.ResponseModel
+import dev.cyclelab.core.response.ResponseSim
 import kotlinx.serialization.json.Json
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -21,6 +26,7 @@ import kotlin.test.assertTrue
 
 /** The coach on fabricated seasons with known answers. */
 class CoachTest {
+    private companion object { const val RESPONDER_SEED = 5 }
     private val start = LocalDate.of(2025, 1, 6) // Monday
     private val base = AthleteSettings(zoneId = "UTC", weightKg = 72.0)
 
@@ -63,24 +69,35 @@ class CoachTest {
 
     // ---- What works for you -------------------------------------------------------------------------
 
-    /** Threshold blocks raise CP 1.2 %/week; VO2max blocks let it slip. The coach should spot threshold as the best use of time. */
-    @Test fun thresholdResponderIsIdentifiedAndPlannedFor() {
-        val rides = season(52, 1, { w, _ -> if ((w / 4) % 2 == 1) "threshold" else "vo2" }) { _, kind, _ -> if (kind == "threshold") 1.012 else 0.997 }
-        val today = start.plusWeeks(52)
-        val report = FitnessAnalyzer.analyze(rides, base.copy(goal = GoalFocus.TIME_TRIAL), today = today)
-        val c = assertNotNull(report.coach)
-        val eftp = report.insights.markers.first { it.marker == "eFTP" }
-        println(eftp.typeEffects.joinToString("\n") { "${it.type}: ${"%.2f".format(it.perHourPct)} ±${"%.2f".format(it.stdErrPct)} %/h (${it.evidence})" })
-        println(TextReport.renderCoach(c))
-        val thr = c.responses.first { it.type == TrainingType.THRESHOLD }
-        val vo2 = c.responses.first { it.type == TrainingType.VO2MAX }
-        assertTrue((thr.perHourPct ?: 0.0) > (vo2.perHourPct ?: 0.0), "threshold should beat VO2max per hour: $thr vs $vo2")
-        assertTrue(thr.perHourPct!! > 0 && thr.evidence != Evidence.UNCLEAR, "threshold effect should be positive with some evidence: $thr")
-        assertTrue(c.personalised)
-        assertTrue(c.notes.any { "What works for you: threshold" in it }, c.notes.joinToString("\n"))
-        // The plan leans toward threshold relative to VO2max.
-        assertTrue(c.week.mix.getValue(TrainingType.THRESHOLD) > (c.week.mix[TrainingType.VO2MAX] ?: 0.0), "mix: ${c.week.mix}")
-        assertTrue(c.week.sessions.any { it.type == TrainingType.THRESHOLD }, "sessions: ${c.week.sessions}")
+    /**
+     * The coach acts on the training-response model, not the block regression (blind review,
+     * 2026-12-05). A simulated 3-year threshold responder, where the model grades threshold over VO2max
+     * hour for hour: the plan moves intensity time from VO2max to threshold, keeping total intensity.
+     */
+    @Test fun gradedContrastFromTheModelShiftsIntensityTime() {
+        val truth = mapOf(TrainingType.THRESHOLD to 0.6, TrainingType.VO2MAX to 0.0, TrainingType.TEMPO_SWEET_SPOT to 0.0, TrainingType.ENDURANCE to 0.1)
+        val model = assertNotNull(ResponseModel.analyze(ResponseSim.season(RESPONDER_SEED, truth, weeks = 156, drift = 0.02)))
+        val graded = model.contrasts.filter { it.evidence != Evidence.UNCLEAR }
+        println(graded.joinToString("\n") { "${it.better} > ${it.worse}: ${"%.3f".format(it.scorePerHourWeek)} ±${"%.3f".format(it.scoreStdErr)} p=${"%.3f".format(it.placeboP)} (${it.evidence})" })
+        assertTrue(graded.any { it.better == TrainingType.THRESHOLD && it.worse == TrainingType.VO2MAX }, "the model should grade threshold over VO2max: ${model.contrasts}")
+        assertTrue(graded.none { it.better == TrainingType.VO2MAX }, "VO2max never truly beats anything here: $graded")
+
+        val report = FitnessAnalyzer.analyze(steady, base, today = steadyEnd)
+        val dated = steady.map { DatedRide(FitnessAnalyzer.dayOf(it, java.time.ZoneOffset.UTC), ThresholdMetrics.compute(it, AthleteThresholds(ftp = report.current.ftp))) }
+        val today = steadyEnd.toEpochDay()
+        val neutral = CoachAnalyzer.analyze(report.copy(trainingResponse = null), dated, base, today)
+        val personal = CoachAnalyzer.analyze(report.copy(trainingResponse = model), dated, base, today)
+        println(TextReport.renderCoach(personal))
+        assertTrue(!neutral.personalised && personal.personalised)
+        val i = listOf(TrainingType.TEMPO_SWEET_SPOT, TrainingType.THRESHOLD, TrainingType.VO2MAX)
+        fun share(c: CoachReport, t: TrainingType) = c.week.mix[t] ?: 0.0
+        assertTrue(share(personal, TrainingType.THRESHOLD) > share(neutral, TrainingType.THRESHOLD), "threshold up: ${neutral.week.mix} -> ${personal.week.mix}")
+        assertTrue(share(personal, TrainingType.VO2MAX) < share(neutral, TrainingType.VO2MAX), "VO2max down: ${neutral.week.mix} -> ${personal.week.mix}")
+        assertEquals(i.sumOf { share(neutral, it) }, i.sumOf { share(personal, it) }, 1e-6, "total intensity unchanged")
+        assertTrue(personal.notes.any { "What works for you: hour for hour, threshold" in it }, personal.notes.joinToString("\n"))
+        // In a taper, personal evidence doesn't move the mix.
+        val taper = CoachAnalyzer.analyze(report.copy(trainingResponse = model), dated, base.copy(events = listOf(event(4, steadyEnd))), today)
+        assertTrue(!taper.personalised)
     }
 
     /** No relationship between training and fitness: the coach should rarely claim it knows what works (≤ 1 in 6 seasons). */
@@ -89,7 +106,7 @@ class CoachTest {
             val rides = season(40, seed, { _, rnd -> listOf("threshold", "vo2", "tempo", "endurance")[rnd.nextInt(4)] }) { _, _, rnd -> 1 + rnd.nextDouble(-0.012, 0.012) }
             coach(rides, base, start.plusWeeks(40))
         }
-        val detail = results.mapIndexed { i, c -> "seed ${i + 1}: " + c.responses.joinToString { "${it.type.name}=${"%.2f".format(it.perHourPct ?: Double.NaN)}(${it.evidence})" } }.joinToString("\n")
+        val detail = results.mapIndexed { i, c -> "seed ${i + 1}: " + c.responses.joinToString { "${it.type.name}=${"%.2f".format(it.scorePerHourWeek ?: Double.NaN)}(${it.evidence})" } + " contrasts " + c.contrasts.filter { it.evidence != Evidence.UNCLEAR } }.joinToString("\n")
         println(detail)
         assertTrue(results.count { it.personalised } <= 1, detail)
         results.filter { !it.personalised }.forEach { c -> assertTrue(c.notes.any { "standard" in it || "Not enough history" in it }, c.notes.toString()) }
