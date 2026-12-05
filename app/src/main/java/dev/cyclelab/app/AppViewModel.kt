@@ -92,6 +92,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     init {
         viewModelScope.launch {
             store.load()
+            // A hand-set FTP saved before it had a start day applied to every ride, rescoring the whole
+            // history; from now on it applies from today, and older rides use the history / estimate.
+            if (store.settings.value.athlete.let { it.ftpOverride != null && it.ftpOverrideFromDay == null })
+                store.updateSettings { it.copy(athlete = it.athlete.copy(ftpOverrideFromDay = LocalDate.now().toEpochDay())) }
             _loaded.value = true
             // Rides analysed by an older version are brought up to date from their FIT files.
             val outdated = store.outdatedCount()
@@ -163,7 +167,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun updateAthlete(transform: (AthleteSettings) -> AthleteSettings) = viewModelScope.launch {
-        store.updateSettings { it.copy(athlete = transform(it.athlete)) }
+        store.updateSettings { it.copy(athlete = stampFtpOverride(it.athlete, transform(it.athlete), LocalDate.now().toEpochDay())) }
     }
 
     /** Leave a ride out of all analysis (or bring it back). Kept in settings, so re-analysis and sync respect it. */
@@ -265,4 +269,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private companion object { const val MAX_PLANS = 26 }
 
     private fun runBusy(start: String, block: suspend (progress: (String) -> Unit) -> String) = tasks.run(start, block)
+}
+
+/**
+ * A hand-set FTP applies from the day it was set: changing it stamps today, clearing it clears the
+ * day, so typing in today's FTP never rescores rides from before it.
+ */
+internal fun stampFtpOverride(old: AthleteSettings, new: AthleteSettings, today: Long): AthleteSettings = when {
+    new.ftpOverride == null -> new.copy(ftpOverrideFromDay = null)
+    new.ftpOverride != old.ftpOverride || new.ftpOverrideFromDay == null -> new.copy(ftpOverrideFromDay = today)
+    else -> new
 }

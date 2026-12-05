@@ -7,6 +7,7 @@ import dev.cyclelab.core.wellness.WellnessDay
 import dev.cyclelab.core.insights.InsightsAnalyzer
 import dev.cyclelab.core.metrics.TrainingType
 import dev.cyclelab.core.response.ResponseModel
+import dev.cyclelab.core.response.ZoneDose
 import dev.cyclelab.core.response.ResponseRide
 import dev.cyclelab.core.metrics.AthleteThresholds
 import dev.cyclelab.core.metrics.RideMetrics
@@ -99,7 +100,8 @@ object FitnessAnalyzer {
 
         val latestDeviceFtp = rides.lastOrNull { it.deviceFtp != null }?.deviceFtp?.toDouble()
         val history = settings.ftpHistory.sortedBy { it.epochDay }
-        fun ftpAt(day: Long): Double = settings.ftpOverride
+        val overrideFrom = settings.ftpOverrideFromDay ?: Long.MIN_VALUE
+        fun ftpAt(day: Long): Double = settings.ftpOverride?.takeIf { day >= overrideFrom }
             ?: (history.lastOrNull { it.epochDay <= day } ?: history.firstOrNull())?.ftp
             ?: eftpAt(day)?.eftp ?: latestDeviceFtp ?: settings.fallbackFtp
 
@@ -152,7 +154,8 @@ object FitnessAnalyzer {
         val current = CurrentThresholds(
             ftp = currentFtp,
             ftpSource = when {
-                settings.ftpOverride != null -> "Set manually"
+                settings.ftpOverride != null && endDay >= overrideFrom ->
+                    settings.ftpOverrideFromDay?.let { "Set manually, used from ${LocalDate.ofEpochDay(it)}" } ?: "Set manually"
                 history.isNotEmpty() -> "From your FTP history"
                 latestCp != null -> "Estimated: ${latestCp.source}" + if (latestCp.cp != null) ", last $window days" else ""
                 latestDeviceFtp != null -> "From Garmin device settings"
@@ -211,6 +214,7 @@ object FitnessAnalyzer {
             sleepByDay = wellness.mapNotNull { w -> w.sanitised().sleepHours?.let { w.epochDay to it } }.toMap(),
         )
 
+        val responseInput = responseRides(dated, refPower)
         val report = FitnessReport(
             generatedEpochSec = Instant.now().epochSecond,
             current = current,
@@ -242,7 +246,8 @@ object FitnessAnalyzer {
             wellness = ReadinessAnalyzer.report(wellness, endDay - 365, endDay),
             readinessTrend = ReadinessAnalyzer.trend(endDay - 89, endDay, pmc, wellness),
             powerMeters = PowerMeterGuard.analyze(dated, normalizedEfficiencyByRide(dated, pmc.associate { it.epochDay to it.ctl }, adjustIntensity = false)),
-            trainingResponse = ResponseModel.analyze(responseRides(dated, refPower)),
+            trainingResponse = ResponseModel.analyze(responseInput, halfLifeDays = ResponseModel.DEFAULT_HALF_LIFE_DAYS),
+            trainingResponseRecent = ResponseModel.recentLook(responseInput),
             standoutEfforts = StandoutEfforts.find(dated.filter { it.summary.hasPower }.map { StandoutEfforts.Effort(it.summary.id, it.day, it.summary.mmp) }),
         )
         return report.copy(coach = CoachAnalyzer.analyze(report, dated, settings, endDay, wellness, plans))
@@ -489,6 +494,7 @@ object FitnessAnalyzer {
             hrAtRefPower = refPower?.let { hrAtReference(r, it) },
             decouplingPct = if (steady && long) s.decouplingPct else null,
             powerFadeWPerH = if (steady && s.movingSec >= 5400 && (model?.r2 ?: 0.0) >= 0.5) model?.powerFadeWattsPerHour else null,
+            zoneHours = if (TrainingType.of(m.sessionType) == null) null else ZoneDose.hours(s, m.thresholds.ftp),
         )
     }
 

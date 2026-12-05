@@ -59,15 +59,19 @@ enum class Phase(val label: String, val description: String) {
 @Serializable
 data class TypeResponse(
     val type: TrainingType,
-    /** Goal-weighted marker change (%) per extra hour of this training in a 4-week block. */
-    val perHourPct: Double?,
-    /** Same, per 100 TSS (per unit of fatigue). */
-    val per100TssPct: Double?,
+    /**
+     * From the training-response model: change in aerobic fitness on steady rides (efficiency, HR at
+     * a fixed power, drift, power fade; in SDs of ride-to-ride variation) per extra hour a week of
+     * this training, sustained for ~6 weeks. Null until the model has enough history.
+     */
+    val scorePerHourWeek: Double?,
+    val scoreStdErr: Double? = null,
+    /** The same effect on efficiency alone (% per extra h/week), when efficiency is measured. */
+    val efficiencyPctPerHourWeek: Double? = null,
+    /** Evidence for this type on its own. The plan only acts on [CoachReport.contrasts]. */
     val evidence: Evidence,
     /** Hours of this training in the last 12 weeks. */
     val recentHours: Double,
-    /** Per-marker detail: marker name -> % per hour. */
-    val byMarker: Map<String, Double> = emptyMap(),
 )
 
 @Serializable
@@ -211,7 +215,7 @@ data class CoachReport(
     /** The coach's summary, most important first. */
     val notes: List<String>,
     val responses: List<TypeResponse>,
-    /** True when at least one kind of training has clear or possible evidence. */
+    /** True when a graded contrast between two intensity types changed this week's mix. */
     val personalised: Boolean,
     val load: LoadPlan?,
     val week: WeekPlan,
@@ -222,4 +226,6 @@ data class CoachReport(
     val readiness: dev.cyclelab.core.wellness.Readiness? = null,
     /** Planned vs done for adopted plans. */
     val compliance: PlanCompliance? = null,
+    /** Intensity types compared hour for hour by the training-response model; graded ones shape the mix. */
+    val contrasts: List<dev.cyclelab.core.response.TypeContrast> = emptyList(),
 )

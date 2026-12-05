@@ -5,6 +5,7 @@ import dev.cyclelab.core.metrics.TrainingType
 import kotlinx.serialization.Serializable
 import kotlin.math.abs
 import kotlin.math.exp
+import kotlin.math.pow
 import kotlin.math.sqrt
 import kotlin.random.Random
 
@@ -35,7 +36,19 @@ data class ResponseRide(
     val decouplingPct: Double? = null,
     /** Watts lost per hour at constant HR (durability, "power for longer"). Lower is better. */
     val powerFadeWPerH: Double? = null,
-)
+    /**
+     * Real hours in each power zone ([ZoneDose]); when set, this (weighted by [ZoneDose.WEIGHT]) is the
+     * training dose instead of the whole ride under [type].
+     */
+    val zoneHours: Map<TrainingType, Double>? = null,
+) {
+    /** The training dose, in aerobic-equivalent hours per slot; null for rides without power. */
+    fun dose(): Map<TrainingType, Double>? =
+        zoneHours?.mapValues { (t, h) -> h * (ZoneDose.WEIGHT[t] ?: 1.0) } ?: type?.let { mapOf(it to hours) }
+
+    /** Real hours per slot (zone time, or the whole ride under its type). */
+    fun realHours(): Map<TrainingType, Double>? = zoneHours ?: type?.let { mapOf(it to hours) }
+}
 
 /** The four ways a ride shows fitness. Each is standardised so they can be averaged into one score. */
 @Serializable
@@ -50,9 +63,13 @@ enum class Outcome(val label: String, val unit: String, val higherIsBetter: Bool
 @Serializable
 data class TypeResponse(
     val type: TrainingType,
-    /** Your average hours per week of this training. */
+    /** Your average real hours per week of this training (time in the zone when the dose is [ZoneDose]). */
     val meanHoursPerWeek: Double,
-    /** Change in the composite performance score (in SDs of ride-to-ride variation) per extra h/week. */
+    /**
+     * Change in the composite performance score (in SDs of ride-to-ride variation) per extra h/week of
+     * dose. With [ZoneDose] the unit is an aerobic-equivalent hour (one hour aerobic, 15 min sweet spot,
+     * 7.5 min threshold, 5 min VO2max, 4 min anaerobic), so contrasts compare kinds for the same load.
+     */
     val scorePerHourWeek: Double,
     /**
      * Standard error of [scorePerHourWeek]: the larger of a block bootstrap (8-week blocks) and the
@@ -68,6 +85,24 @@ data class TypeResponse(
     val efficiencyPctPerHourWeek: Double?,
     /** How much this training moved your score over the last 12 weeks (its share of the change). */
     val contribution12w: Double,
+    val evidence: Evidence,
+)
+
+/**
+ * One kind of training against another, hour for hour: the difference in their effects on the
+ * composite score, with the same uncertainty and grading as a single effect (bootstrap and placebo
+ * spread of the *difference*, family-wise placebo p across every pair). "Most efficient" is a claim
+ * about a contrast, so this is what the coach acts on.
+ */
+@Serializable
+data class TypeContrast(
+    val better: TrainingType,
+    val worse: TrainingType,
+    /** Score gained per h/week moved from [worse] to [better] (≥ 0). */
+    val scorePerHourWeek: Double,
+    val scoreStdErr: Double,
+    /** Family-wise placebo p: how often a shifted calendar gives any pair a difference this far out. */
+    val placeboP: Double,
     val evidence: Evidence,
 )
 
@@ -97,6 +132,8 @@ data class ResponseModelReport(
     /** Change in the modelled score over the last 12 weeks, and how much the model attributes to training. */
     val scoreChange12w: Double?,
     val notes: List<String>,
+    /** Every pair of kinds of training, hour for hour (see [TypeContrast]). */
+    val contrasts: List<TypeContrast> = emptyList(),
 ) {
     /** Effects are only worth showing when the model beat the baseline on weeks it hadn't seen. */
     val trustworthy: Boolean get() = (validation?.skill ?: 0.0) > 0.0 && (validation?.folds ?: 0) >= 3
@@ -124,12 +161,19 @@ data class ResponsePrior(val mean: Map<TrainingType, Double> = emptyMap(), val s
  *  - the ride's conditions: indoor, intensity, temperature, duration and climbing.
  * The per-type effects of all measures are standardised and averaged into one composite effect.
  *
+ * Dose = whole rides by their session type. Tried and rejected on the owner's data (Dec 2026): time
+ * in zone, optionally with HR zones and scaled to fitness (unseen-week skill +3.8% / -1.2% vs +6.1%);
+ * and only the minutes inside sustained (≥2 min) efforts on power rides, the rest of the ride counted
+ * as endurance (skill +1.7% vs +6.0%; with 100 simulated riders who train by feel it graded an
+ * intensity contrast in 11% vs 6%).
+ *
  * Trust comes from two checks, not from the fit: uncertainty by a block bootstrap (4-week blocks,
  * because neighbouring weeks are strongly linked) and forward-chained validation (train on the
  * past, predict the next 4 weeks; must beat "same as your last 4 weeks"). Only then are effects
  * graded, and observational caveats still apply.
  */
 object ResponseModel {
+
     const val WINDOW_DAYS = 42
     const val TAU_DAYS = 21.0
     private const val OLD_FROM = 43
@@ -141,6 +185,40 @@ object ResponseModel {
     /** Placebo shifts stay at least this far from the real calendar. */
     private const val PLACEBO_MIN_SHIFT = 56
     private const val PLACEBO_MAX = 60
+    /**
+     * A graded effect (or contrast) must beat this family-wise placebo p. It used to be 0.10 for
+     * "possible" when the model validated; 100 random drifting seasons showed that let 13-17% of them
+     * report a finding, so both grades now need 0.05.
+     */
+    private const val MAX_PLACEBO_P = 0.05
+    /** "Early sign": pointing one way, not clear of chance. Never acted on; see [Evidence.LEANING]. */
+    private const val LEAN_T = 1.5
+    private const val LEAN_SAME_SIGN = 0.85
+    private const val LEAN_PLACEBO_P = 0.25
+    /**
+     * Recent rides count more: one this many days older weighs half. Chosen on the owner's data
+     * (unseen-week skill +8.5% vs +6.0% unweighted, +7.3% at 730 days) with false alarms in
+     * ResponseCalibrationTest unchanged (5% / 5% drifting form, 14% / 7% training by feel).
+     */
+    const val DEFAULT_HALF_LIFE_DAYS = 365.0
+
+    /** Length of the "last 12 months" second look. */
+    const val RECENT_DAYS = 365
+
+    /**
+     * The same model on the last 12 months only (plus the 10 weeks it needs before them), for riders
+     * with 2+ years of history. It is a second look at data the main analysis already used, which
+     * raises the chance of a fluke (with both shown, 15-17% of random seasons graded something), so
+     * its findings are capped at an early sign. Null with less than 2 years of history.
+     */
+    fun recentLook(rides: List<ResponseRide>): ResponseModelReport? {
+        if (rides.isEmpty()) return null
+        val last = rides.maxOf { it.day }
+        if (last - rides.minOf { it.day } < 2 * RECENT_DAYS) return null
+        return analyze(rides.filter { it.day >= last - RECENT_DAYS - LEVEL_TO }, maxEvidence = Evidence.LEANING)
+    }
+
+    private fun cap(max: Evidence, e: Evidence): Evidence = if (e.ordinal < max.ordinal) max else e
     /** Below this unseen-week skill the model is doing worse than ignoring training, and shows nothing. */
     private const val MIN_SKILL = -0.03
     private const val BLOCK_DAYS = 28
@@ -158,13 +236,22 @@ object ResponseModel {
         DoubleArray(raw.size) { raw[it] / perWeek }
     }
 
-    fun analyze(rides: List<ResponseRide>, prior: ResponsePrior = ResponsePrior()): ResponseModelReport? {
+    fun analyze(
+        rides: List<ResponseRide>, prior: ResponsePrior = ResponsePrior(),
+        /** Recent rides count more: a ride this many days older than the newest weighs half (null = all equal). */
+        halfLifeDays: Double? = null,
+        /** Score unseen-week prediction from this day on (null = the second half of the history). */
+        validateFromDay: Long? = null,
+        /** Strongest grade this analysis may give (a second look at the same data is capped at an early sign). */
+        maxEvidence: Evidence = Evidence.CLEAR,
+    ): ResponseModelReport? {
+        val hl = halfLifeDays
         val sorted = rides.sortedBy { it.day }
         if (sorted.size < MIN_RIDES || sorted.last().day - sorted.first().day < MIN_SPAN_DAYS) return null
         val firstDay = sorted.first().day
         val lastDay = sorted.last().day
         val types = TrainingType.entries.filter { t ->
-            sorted.filter { it.type == t }.sumOf { it.hours } >= 5.0
+            sorted.sumOf { it.dose()?.get(t) ?: 0.0 } >= 5.0
         }
         if (types.isEmpty()) return null
 
@@ -177,7 +264,7 @@ object ResponseModel {
         val rows = outcomes.associateWith { rowsAll.getValue(it) }
         val nT = types.size
 
-        val fit = fitAll(sorted, rows, usable, types, prior) ?: return null
+        val fit = fitAll(sorted, rows, usable, types, prior, hl = hl) ?: return null
 
         // ---- Block bootstrap: resample 4-week blocks, because neighbouring weeks are linked ---------
         val blocks = usable.groupBy { (sorted[it].day - firstDay) / BOOT_BLOCK_DAYS }.values.toList()
@@ -186,7 +273,7 @@ object ResponseModel {
         repeat(BOOTSTRAPS) {
             val idx = ArrayList<Int>(usable.size)
             repeat(blocks.size) { idx += blocks[rnd.nextInt(blocks.size)] }
-            fitAll(sorted, rows, idx, types, prior, scales = fit.scales)?.let { draws += it.composite }
+            fitAll(sorted, rows, idx, types, prior, scales = fit.scales, hl = hl)?.let { draws += it.composite }
         }
 
         // ---- Placebo test: slide your training history against your rides ---------------------------
@@ -202,11 +289,11 @@ object ResponseModel {
         val placebo = shifts.mapNotNull { k ->
             val d = design.shifted(k)
             val pr = outcomes.associateWith { o -> d.rows(sorted, o) }
-            fitAll(sorted, pr, usable, types, prior, scales = fit.scales)?.composite
+            fitAll(sorted, pr, usable, types, prior, scales = fit.scales, hl = hl)?.composite
         }
         val nullSd = DoubleArray(nT) { i -> if (placebo.size >= 10) sqrt(placebo.sumOf { it[i] * it[i] } / placebo.size) else Double.NaN }
 
-        val validation = validate(sorted, rows, usable, types, prior)
+        val validation = validate(sorted, rows, usable, types, prior, validateFromDay, hl)
         // Unseen-week validation is a weak test with one rider's data (a few extra coefficients cost
         // about as much as a real effect gains over 4 weeks), so it caps the evidence rather than
         // vetoing it: a clear finding needs the model to beat "training mix ignored" on unseen weeks,
@@ -243,7 +330,7 @@ object ResponseModel {
             val sameSign = samples.count { (it > 0) == (est > 0) }.toDouble() / samples.size.coerceAtLeast(1)
             TypeResponse(
                 type = t,
-                meanHoursPerWeek = sorted.filter { it.type == t }.sumOf { it.hours } / totalWeeks,
+                meanHoursPerWeek = sorted.sumOf { it.realHours()?.get(t) ?: 0.0 } / totalWeeks,
                 scorePerHourWeek = est,
                 scoreStdErr = se,
                 scoreLow80 = est - 1.2816 * se,
@@ -251,14 +338,46 @@ object ResponseModel {
                 perOutcome = perOutcome,
                 efficiencyPctPerHourWeek = perOutcome[Outcome.EFFICIENCY]?.let { e -> meanEf?.let { e / it * 100 } },
                 contribution12w = est * (fNow[i] - fThen[i]),
-                evidence = when {
+                evidence = cap(maxEvidence, when {
                     skillBad -> Evidence.UNCLEAR
-                    skillOk && tStat >= 2.5 && sameSign >= 0.95 && pFamily <= 0.05 -> Evidence.CLEAR
-                    tStat >= 1.5 && sameSign >= 0.85 && pFamily <= (if (skillOk) 0.10 else 0.05) -> Evidence.POSSIBLE
+                    skillOk && tStat >= 2.5 && sameSign >= 0.95 && pFamily <= MAX_PLACEBO_P -> Evidence.CLEAR
+                    tStat >= 1.5 && sameSign >= 0.85 && pFamily <= MAX_PLACEBO_P -> Evidence.POSSIBLE
+                    tStat >= LEAN_T && sameSign >= LEAN_SAME_SIGN && pFamily <= LEAN_PLACEBO_P -> Evidence.LEANING
                     else -> Evidence.UNCLEAR
-                },
+                }),
             )
         }.sortedByDescending { it.scorePerHourWeek }
+
+        // ---- Contrasts: one kind of training instead of another, hour for hour ----------------------
+        val pairs = (0 until nT).flatMap { i -> (i + 1 until nT).map { j -> i to j } }
+        val pairNullSd = pairs.map { (i, j) ->
+            if (placebo.size >= 10) sqrt(placebo.sumOf { (it[i] - it[j]).let { d -> d * d } } / placebo.size) else Double.NaN
+        }
+        val contrasts = pairs.mapIndexed { k, (i, j) ->
+            val diff = fit.composite[i] - fit.composite[j]
+            val samples = draws.map { it[i] - it[j] }
+            val nsd = pairNullSd[k]
+            val se = maxOf(sd(samples), nsd.takeIf { !it.isNaN() } ?: 0.0)
+            val tStat = if (se > 0) abs(diff) / se else 0.0
+            val sameSign = samples.count { (it > 0) == (diff > 0) }.toDouble() / samples.size.coerceAtLeast(1)
+            val pFamily = if (placebo.size < 10 || pairNullSd.any { it.isNaN() || it <= 0 }) 1.0 else {
+                val z = abs(diff) / nsd
+                val hits = placebo.count { pl -> pairs.indices.maxOf { q -> abs(pl[pairs[q].first] - pl[pairs[q].second]) / pairNullSd[q] } >= z }
+                (hits + 1.0) / (placebo.size + 1.0)
+            }
+            TypeContrast(
+                better = if (diff >= 0) types[i] else types[j],
+                worse = if (diff >= 0) types[j] else types[i],
+                scorePerHourWeek = abs(diff), scoreStdErr = se, placeboP = pFamily,
+                evidence = cap(maxEvidence, when {
+                    skillBad -> Evidence.UNCLEAR
+                    skillOk && tStat >= 2.5 && sameSign >= 0.95 && pFamily <= MAX_PLACEBO_P -> Evidence.CLEAR
+                    tStat >= 1.5 && sameSign >= 0.85 && pFamily <= MAX_PLACEBO_P -> Evidence.POSSIBLE
+                    tStat >= LEAN_T && sameSign >= LEAN_SAME_SIGN && pFamily <= LEAN_PLACEBO_P -> Evidence.LEANING
+                    else -> Evidence.UNCLEAR
+                }),
+            )
+        }.sortedWith(compareBy<TypeContrast>({ it.evidence.ordinal }, { -it.scorePerHourWeek }))
 
         val scoreByDay = usable.mapNotNull { i -> fit.adjustedScore(sorted[i], rows, i)?.let { sorted[i].day to it } }
         val recent = scoreByDay.filter { it.first > lastDay - 28 }.map { it.second }
@@ -281,6 +400,7 @@ object ResponseModel {
             validation = validation,
             scoreChange12w = change,
             notes = notes,
+            contrasts = contrasts,
         )
     }
 
@@ -312,11 +432,16 @@ object ResponseModel {
     ) {
         enum class Cond { INDOOR, IF, TEMP, HOURS, CLIMB }
 
-        /** The same history with the training calendar rotated by [days] (fatigue and volume kept). */
+        /** The same history with the training calendar (and everything built from it) rotated by [days]. */
         fun shifted(days: Int): Design {
             val n = hoursByDay[0].size
-            val rot = Array(hoursByDay.size) { t -> DoubleArray(n) { d -> hoursByDay[t][(d - days).mod(n)] } }
-            return Design(types, firstDay, rot, tssByDay, allHoursByDay, unclassifiedByDay, condCols)
+            fun rot(xs: DoubleArray) = DoubleArray(n) { d -> xs[(d - days).mod(n)] }
+            val types = Array(hoursByDay.size) { t -> rot(hoursByDay[t]) }
+            // Fatigue, older volume and riding without power are built from the same rides as the type
+            // hours, so they move with them: rotating them together keeps that overlap in the placebo
+            // fits too. Rotating the type hours alone made placebo effects look steadier than real ones
+            // (blind review, 2026-12-05): with 100 random seasons, false findings fell from 17% to 12%.
+            return Design(this.types, firstDay, types, rot(tssByDay), rot(allHoursByDay), rot(unclassifiedByDay), condCols)
         }
 
         fun trainingAt(day: Long): DoubleArray = DoubleArray(types.size) { t -> kernelSum(hoursByDay[t], day) }
@@ -393,9 +518,9 @@ object ResponseModel {
                 for (r in rides) {
                     val d = (r.day - firstDay).toInt()
                     tss[d] += r.tss; all[d] += r.hours
-                    val t = types.indexOf(r.type)
-                    if (t >= 0) hours[t][d] += r.hours
-                    else if (r.type == null) unclassified[d] += r.hours
+                    val byType = r.dose()
+                    if (byType == null) unclassified[d] += r.hours
+                    else for ((type, h) in byType) { val t = types.indexOf(type); if (t >= 0) hours[t][d] += h }
                 }
                 fun varies(xs: List<Double>) = xs.size >= 10 && sd(xs) > 1e-6
                 val conds = buildList {
@@ -451,6 +576,8 @@ object ResponseModel {
         rides: List<ResponseRide>, rows: Map<Outcome, Array<DoubleArray?>>, idx: List<Int>,
         types: List<TrainingType>, prior: ResponsePrior, scales: Map<Outcome, Double>? = null,
         useTraining: Boolean = true,
+        /** Recency half-life in days (null = every ride weighs the same). */
+        hl: Double? = null,
     ): Fit? {
         val nT = types.size
         val coef = HashMap<Outcome, DoubleArray>()
@@ -463,6 +590,8 @@ object ResponseModel {
             // Without the training mix, the type columns are left out (coefficients fixed at 0).
             val skip = if (useTraining) 0 else nT
             val x = use.map { all[it]!!.let { row -> if (skip == 0) row else row.copyOfRange(skip, row.size) } }
+            val ref = use.maxOf { rides[it].day }
+            val w = hl?.let { h -> use.map { 0.5.pow((ref - rides[it].day) / h) } }
             val y = use.map { valueOf(rides[it], o)!! }
             val ySd = sd(y).takeIf { it > 0 } ?: return null
             // Prior for training effects is in score units (SDs per h/week); convert to this measure's units.
@@ -470,7 +599,7 @@ object ResponseModel {
             val p = x[0].size
             val priorMean = DoubleArray(p) { j -> if (j < nT - skip) sign * (prior.mean[types[j]] ?: 0.0) * ySd else 0.0 }
             val priorPrec = DoubleArray(p) { j -> if (j < nT - skip) 1.0 / (prior.sd * ySd).let { it * it } else 1e-6 }
-            val (b0, bFit) = bayesRidge(x, y, priorMean, priorPrec) ?: return null
+            val (b0, bFit) = bayesRidge(x, y, priorMean, priorPrec, w) ?: return null
             val b = if (skip == 0) bFit else DoubleArray(skip) + bFit
             coef[o] = b; icpt[o] = b0
             // Scale = SD of the values once conditions are taken out; centre = their mean.
@@ -487,20 +616,27 @@ object ResponseModel {
      * Maximum a posteriori linear regression with independent Gaussian priors (mean, precision) per
      * coefficient, noise variance estimated from the data. The intercept is unpenalised.
      */
-    private fun bayesRidge(x: List<DoubleArray>, y: List<Double>, priorMean: DoubleArray, priorPrec: DoubleArray): Pair<Double, DoubleArray>? {
-        val n = x.size; val p = x[0].size
+    private fun bayesRidge(x: List<DoubleArray>, y: List<Double>, priorMean: DoubleArray, priorPrec: DoubleArray, weights: List<Double>? = null): Pair<Double, DoubleArray>? {
+        val p = x[0].size
+        // Weighted rows count as their weight; the total is rescaled to the row count, so the prior
+        // keeps the same strength relative to the data.
+        val wr = weights ?: List(x.size) { 1.0 }
+        val wScale = x.size / wr.sum()
+        val wt = DoubleArray(x.size) { wr[it] * wScale }
+        val n = x.size
         // Centre columns so the intercept separates.
-        val mx = DoubleArray(p) { j -> x.sumOf { it[j] } / n }
-        val my = y.average()
+        val mx = DoubleArray(p) { j -> x.indices.sumOf { wt[it] * x[it][j] } / n }
+        val my = y.indices.sumOf { wt[it] * y[it] } / n
         val xtx = Array(p) { DoubleArray(p) }
         val xty = DoubleArray(p)
         for (i in 0 until n) {
             val r = x[i]
             val yc = y[i] - my
+            val wi = wt[i]
             for (a in 0 until p) {
                 val xa = r[a] - mx[a]
-                xty[a] += xa * yc
-                for (b in a until p) xtx[a][b] += xa * (r[b] - mx[b])
+                xty[a] += wi * xa * yc
+                for (b in a until p) xtx[a][b] += wi * xa * (r[b] - mx[b])
             }
         }
         for (a in 0 until p) for (b in 0 until a) xtx[a][b] = xtx[b][a]
@@ -509,7 +645,7 @@ object ResponseModel {
         val flat = BooleanArray(p) { xtx[it][it] <= 1e-9 * n }
         for (a in 0 until p) if (flat[a]) { for (c in 0 until p) { xtx[a][c] = 0.0; xtx[c][a] = 0.0 }; xtx[a][a] = 1.0; xty[a] = 0.0 }
         // Noise variance: residual variance of y (an upper bound; keeps the prior's weight honest).
-        val sigma2 = y.sumOf { (it - my) * (it - my) } / (n - 1).coerceAtLeast(1)
+        val sigma2 = y.indices.sumOf { wt[it] * (y[it] - my) * (y[it] - my) } / (n - 1).coerceAtLeast(1)
         for (a in 0 until p) {
             if (flat[a]) { xty[a] = priorMean[a]; continue }
             xtx[a][a] += sigma2 * priorPrec[a]
@@ -529,18 +665,18 @@ object ResponseModel {
      */
     private fun validate(
         rides: List<ResponseRide>, rows: Map<Outcome, Array<DoubleArray?>>, usable: List<Int>,
-        types: List<TrainingType>, prior: ResponsePrior,
+        types: List<TrainingType>, prior: ResponsePrior, from: Long? = null, hl: Double? = null,
     ): ResponseValidation? {
         if (usable.isEmpty()) return null
         val start = rides[usable.first()].day
         val end = rides[usable.last()].day
-        var cutoff = start + (end - start) / 2
+        var cutoff = from?.coerceIn(start + 1, end) ?: (start + (end - start) / 2)
         var se = 0.0; var seBase = 0.0; var n = 0; var folds = 0
         while (cutoff + BLOCK_DAYS <= end + 1) {
             val train = usable.filter { rides[it].day < cutoff }
             val test = usable.filter { rides[it].day in cutoff until cutoff + BLOCK_DAYS }
-            val full = fitAll(rides, rows, train, types, prior)
-            val base = fitAll(rides, rows, train, types, prior, useTraining = false)
+            val full = fitAll(rides, rows, train, types, prior, hl = hl)
+            val base = fitAll(rides, rows, train, types, prior, useTraining = false, hl = hl)
             if (full != null && base != null && test.isNotEmpty()) {
                 var used = 0
                 for (i in test) for ((o, all) in rows) {

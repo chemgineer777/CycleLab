@@ -23,7 +23,7 @@ analysis. The owner's original goals:
 | | |
 |---|---|
 | GitHub | `AH-Ternary/CycleLab`, branch `main` (pushed 2026-12-02, commit `7a3b97d`) |
-| GitHub (continued) | `chemgineer777/CycleLab` — history restored from the export bundle; coach work on `claude/coach-training-efficiency-9hyx3r` (v0.3.2; PRs #1, #2, #3, #5 merged into it) |
+| GitHub (continued) | `chemgineer777/CycleLab` — history restored from the export bundle; coach work on `claude/coach-training-efficiency-9hyx3r` (PRs #1–#8 merged into it; blind-review fixes v0.3.5 + recency/early signs v0.3.6 + weighted zone-time dose v0.3.7 in PR #9 from `claude/project-thread-rt180a`) |
 | APK releases | the Claude project's shared `releases/` folder, named `cyclelab-v<versionName>-debug.apk` |
 | This export | `code/cyclelab.bundle` (full git history), `code/source/` (working tree), `apk/cyclelab-debug.apk` |
 | Restore from bundle | `git clone code/cyclelab.bundle CycleLab` |
@@ -53,8 +53,10 @@ Key files:
   multi-device rides, local-day bucketing, exclusions.
 - `core/.../insights/InsightsAnalyzer.kt` — "what worked": 4-week blocks vs marker change 1 week later;
   Spearman with effective-N + Bonferroni p-values; session-type lift; ridge regression; best/worst blocks.
-- `core/.../coach/CoachAnalyzer.kt`, `CoachModel.kt` — the coach: per-training-type return per hour
-  (from `InsightsAnalyzer`'s `TypeEffect` regression), phase from the next A/B event, CTL/TSB
+- `core/.../coach/CoachAnalyzer.kt`, `CoachModel.kt` — the coach: "what works" comes from `ResponseModel`
+  (per-type effects shown; the plan acts only on graded hour-for-hour `TypeContrast`s between intensity
+  types, scaled by `aerobicWeight(goal)`), NOT the `InsightsAnalyzer` block regression (blind review
+  2026-12-05: its errors are too narrow). Phase from the next A/B event, CTL/TSB
   projection to race day with taper, limiters, and this week's sessions. Goal, available hours and
   events live in `AthleteSettings` (`goal`, `weeklyHoursAvailable`, `events`). `FitnessReport.coach`.
 - `core/.../wellness/Wellness.kt` — `WellnessDay` (HRV, resting HR, sleep, weight; all optional),
@@ -79,22 +81,42 @@ Key files:
 - `AllOutCheck` (in `FitnessAnalyzer.kt`) — eFTP / 5-min markers only use rides whose HR in the best 5 or
   20 min is ≥95% of the rider's 90th-percentile HR for that duration (`RideSummary.hrAtBest5Min`,
   `hrAtBest20Min`); rides without HR count as before. Judged per duration, not against sprint max HR.
-- Dose for "return per hour" and the model = whole rides by `TrainingType` (owner's choice, Dec 2026). Tried
+- Dose for the training-response model (v0.3.7, owner's choice 2026-12-05) = **time in 5 power zones from 30 s
+  power, weighted by intensity** (`response/ZoneDose.kt`: aerobic <76% FTP ×1, 76–95% ×4, 95–106% ×8, 106–120% ×12,
+  >120% ×15; reuses the `TrainingType` slots, RACING = anaerobic; shown with `ZoneDose.label`). Owner's data
+  unseen-week skill +9.9% vs +8.5% for session labels; by-feel false alarms no worse. Contrasts therefore compare
+  zones for the same training load. The `InsightsAnalyzer` "return per hour" still uses whole rides by
+  `TrainingType`. Also rejected 2026-12-05: zone time unweighted (+5.5%), sustained-effort zone time (+2.6%,
+  weighted +6.7%), whole rides in 5 or 3 content buckets (+7.6%, +6.9%), dropping no-power rides (+7.0%). Earlier
+  dose = whole rides by `TrainingType` (owner's choice, Dec 2026). Tried
   and rejected on real data: time in zone (30 s power, HR zones without power), optionally scaled to fitness
   (CTL) — worse unseen-week skill and it failed the coach's random-season test; a 2 h cap on session hours;
   estimating power from HR + its rate of change on no-power rides (found all ≥2 min efforts but only 54% of
-  its flags were real). No-power hours are a control column in both regressions.
+  its flags were real); only the minutes inside sustained ≥2 min efforts on power rides (unseen-week skill
+  +1.7% vs +6.0% for labels, and more false alarms for riders who train by feel; patch kept in the project's
+  `experiments/` folder). No-power hours are a control column in both regressions.
+- eFTP and 5-min power are trend markers only (`MarkerInsight.madeByHardEfforts`): interval sessions produce
+  the efforts they're measured from, so they get no return per hour, nothing significant and no headline.
+- `AthleteSettings.ftpOverride` applies from `ftpOverrideFromDay` (the app stamps the day it's saved and
+  migrates old settings to the day of upgrade); null = every ride (tests, CLI `--ftp` without `--ftp-from`).
 - `core/.../fitness/PowerMeters.kt` — power-meter guard: each meter vs the main (most-used) one by
   normalised EF on steady rides within ±60 days; ≥20% apart is flagged (owner's choice). Meter identity comes from FIT
   `device_info` (BIKE_POWER, else FITNESS_EQUIPMENT) → `RideSummary.powerMeterId` (ANALYSIS_VERSION 4).
 - `core/.../response/ResponseModel.kt` — training-response model (prototype, `FitnessReport.trainingResponse`,
   text in `ResponseText`; shown as the "What the model learned" section of the training response report). Per ride, up to four outcomes (steady-ride EF, HR at
   reference power, decoupling, power fade) are each regressed (Bayesian ridge, `ResponsePrior` for future
-  cross-rider pooling) on hours/week of each `TrainingType` over the previous 42 days (τ 21 d), fatigue
+  cross-rider pooling) on weighted zone hours/week (`ZoneDose`) over the previous 42 days (τ 21 d), fatigue
   going in, older volume, the outcome's own earlier level (days 43–70) and ride conditions; per-type
   effects are standardised and averaged. Uncertainty = max(8-week block bootstrap, placebo spread from
   shifting the training calendar); evidence also needs a family-wise placebo p and forward-chained
   validation vs the same model without training. `FitnessAnalyzer.responseRides` builds its input.
+  Rides are recency-weighted (`DEFAULT_HALF_LIFE_DAYS = 365`: owner's data unseen-week skill +8.5% vs +6.0%
+  unweighted, +7.3% at 730 d; calibration unchanged). `ResponseModel.recentLook` = last 12 months only
+  (2+ years of history), capped at `Evidence.LEANING` because a second look raised random-season findings
+  to 15–17% → `FitnessReport.trainingResponseRecent`. `Evidence.LEANING` ("Early sign": t ≥ 1.5, bootstrap
+  sign ≥ 85%, family placebo p ≤ 0.25; 18% of drifting / 42% of train-by-feel null seasons show one) is
+  shown, labelled, in the report, coach note and coach card, never acted on: use `Evidence.graded`
+  (clear/possible) for anything that claims or acts.
 - `core/.../report/ResponseReport.kt`, `ResponseReportHtml.kt` — the "training response report": what went
   with the rider's gains, with block counts, ≈independent blocks, Bonferroni-adjusted p, 95% CIs and caveats
   measured from their data (breaks, FTP changes, season coverage). Fixed rules, no AI. Renders one
@@ -140,9 +162,11 @@ Key files:
    calendar-aligned; lines break across >28-day gaps; no repeated tick labels.
 8. **Indoor rides** are excluded from heat regressions; EF is normalised for indoor, intensity and heat.
 9. **The coach personalises conservatively.** The weekly mix starts from standard periodisation for
-   phase + goal; personal "what works" evidence only redistributes time *between* intensity types
-   (×1.5 clear, ×1.25 possible) and never changes total intensity. Random seasons must rarely
-   personalise (test: ≤1 in 6). Load is capped by available hours (or ~15% above usual hours).
+   phase + goal; only a graded `ResponseModel` contrast between two intensity types moves time from
+   one to the other (×(1±0.5) clear, ×(1±0.25) possible, times `aerobicWeight(goal)`), never changing
+   total intensity, and not in a taper or recovery week. Random seasons must rarely personalise (test:
+   ≤1 in 6; `ResponseCalibrationTest`: ≤10% of 100 seasons, also for riders who train by feel).
+   Load is capped by available hours (or ~15% above usual hours).
 10. **No text fields inside `AlertDialog`** — under Robolectric they never go idle (tests hang).
    Editors are inline (see `CoachScreen`'s goal/event editors).
 11. **Keep `core/` portable to iOS (Kotlin Multiplatform).** The owner may want an iOS version later;
@@ -163,8 +187,12 @@ Key files:
    download failure never fails ride sync (`SyncState.wellnessError`).
 13. **The training-response model must stay calibrated against drift:** form wanders for reasons
    training can't explain, so its "could be chance" yardstick is the placebo (shifted calendar), not
-   the regression's own errors. Random seasons with drifting form must rarely grade an effect
-   (test: ≤2 of 12); 1 year of history usually grades nothing, ~3 years finds a strong responder.
+   the regression's own errors. The placebo rotates the type hours together with fatigue, older volume
+   and no-power hours; both grades need family-wise placebo p ≤ 0.05. `ResponseCalibrationTest` (100
+   seasons each): drifting form ≤10% graded types and ≤10% graded intensity contrasts; riders who train
+   by feel (`ResponseSim.byFeel`) ≤10% intensity contrasts, ≤20% single types (form-driven training biases
+   single-type effects; that's why the coach uses contrasts). 1 year usually grades nothing, ~3 years
+   finds a strong responder.
 14. **Calendar writes only touch CycleLab's own events** (see `CalendarEvent.isOurs`). Never delete or
    edit anything else on the user's intervals.icu calendar.
 15. **Garmin's official API** is business-only → intervals.icu (basic auth `API_KEY:<key>`, athlete `0` = me,
@@ -177,13 +205,13 @@ Key files:
 
 | Command | What |
 |---|---|
-| `./gradlew :core:test` | 216 engine tests (known-truth physiology, FIT edge cases, scale, sync vs fake server, exclusion, readiness, plans, power meters, training response) |
-| `./gradlew :app:testDebugUnitTest -ProboDir=<dir>` | 206 app tests (screens, flows, sync worker, storage, re-analysis) |
+| `./gradlew :core:test` | 225 engine tests (~5 min) (known-truth physiology, FIT edge cases, scale, sync vs fake server, exclusion, readiness, plans, power meters, training response) |
+| `./gradlew :app:testDebugUnitTest -ProboDir=<dir>` | 208 app tests (~6 min) (screens, flows, sync worker, storage, re-analysis) |
 | `tools/fake-icu/e2e.sh` | CLI sync end-to-end against a Python fake intervals.icu |
 | `./gradlew :app:assembleDebug` | `app/build/outputs/apk/debug/app-debug.apk` |
 | `./gradlew :cli:installDist` | `cli/build/install/cyclelab/bin/cyclelab` |
 
-Status: core 216 tests, app 206 tests (v0.3.2; at v0.3.3/v0.3.4 only `ReportFlowTest` was re-run), all passing in isolation. Flow tests record messages through `AppTasks.onPost` (as they are posted), which fixed the old
+Status: core 225 tests, app 208 tests (v0.3.7, full suites), all passing. Flow tests record messages through `AppTasks.onPost` (as they are posted), which fixed the old
 flakes where the UI consumed a snackbar message before the tests' collector saw it.
 `ScalePerformanceTest` now times the fastest of 5 runs after a full warm-up; `analyze` is ~90–130 ms for
 1,500 rides and linear (ratio ~2.4) since the "what worked" window loop and rolling median stopped
@@ -214,7 +242,7 @@ app** (an uninstall would delete their on-phone rides). v0.1.0 was signed with a
 key (`0128a4c5…3a7ff0`) that no longer exists, so moving to v0.2.0 needed one uninstall + re-sync.
 
 **Releasing an APK:** bump `versionCode` and `versionName` in `app/build.gradle.kts` for every APK you hand
-over (now `versionCode = 10`, `versionName = "0.3.4"`), build it signed with the owner's key (above), and
+over (now `versionCode = 13`, `versionName = "0.3.7"`), build it signed with the owner's key (above), and
 copy it to the project's `releases/` folder as `cyclelab-v<versionName>-debug.apk`. Cloud builds need
 network access to `dl.google.com`; check with `curl -sI https://dl.google.com` before starting.
 

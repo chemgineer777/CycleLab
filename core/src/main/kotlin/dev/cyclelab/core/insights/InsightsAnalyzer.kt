@@ -45,7 +45,15 @@ enum class Evidence(val label: String) {
     CLEAR("Clear"),
     /** 1.5-2.5 standard errors: a lead worth testing, not a conclusion. */
     POSSIBLE("Possible"),
-    UNCLEAR("Unclear"),
+    /**
+     * Early sign: pointing one way, but not clear of chance (training-response model only). Shown,
+     * clearly labelled, so riders can see what their data is leaning toward; never acted on.
+     */
+    LEANING("Early sign"),
+    UNCLEAR("Unclear");
+
+    /** Clear or possible: strong enough to be stated as a finding and acted on by the coach. */
+    val graded: Boolean get() = this == CLEAR || this == POSSIBLE
 }
 
 /**
@@ -100,8 +108,14 @@ data class MarkerInsight(
     val sessionTypes: List<SessionTypeResponse>,
     val bestBlocks: List<TrainingBlock>,
     val worstBlocks: List<TrainingBlock>,
-    /** Return per hour of each kind of training (empty until there are enough blocks). */
+    /** Return per hour of each kind of training (empty until there are enough blocks, and for [madeByHardEfforts]). */
     val typeEffects: List<TypeEffect> = emptyList(),
+    /**
+     * A best-effort marker (eFTP, 5-min power): the hard sessions themselves produce its value, so it
+     * is shown as a trend but never used to judge which kind of training worked (no return per hour,
+     * nothing marked significant, no headline).
+     */
+    val madeByHardEfforts: Boolean = false,
 )
 
 @Serializable
@@ -127,7 +141,11 @@ object InsightsAnalyzer {
     /** Fitness gains show up roughly a week after the training that caused them. */
     const val ADAPTATION_LAG_DAYS = 7
 
-    private class Marker(val name: String, val description: String, val unit: String, val byDay: Map<Long, Double>, val higherIsBetter: Boolean = true)
+    private class Marker(
+        val name: String, val description: String, val unit: String, val byDay: Map<Long, Double>, val higherIsBetter: Boolean = true,
+        /** The training produces the value (best efforts): describe it, never judge training by it. */
+        val madeByHardEfforts: Boolean = false,
+    )
 
     fun analyze(
         rides: List<DatedRide>,
@@ -152,11 +170,11 @@ object InsightsAnalyzer {
 
         val markers = listOf(
             Marker("eFTP", "Critical power from hard efforts in the previous 4 weeks", "W",
-                stepSeries(eftpMarker, firstDay, endDay, maxCarryDays = 14)),
+                stepSeries(eftpMarker, firstDay, endDay, maxCarryDays = 14), madeByHardEfforts = true),
             Marker("Aerobic efficiency", "Efficiency factor (NP ÷ HR) on steady rides, temperature-adjusted, 28-day median", "W/bpm",
                 rollingMedianSeries(efPoints, 28, 3, firstDay, endDay)),
             Marker("5-min power", "Best all-out 5-min power in the previous 4 weeks (VO2max proxy; heart rate confirms the effort was all-out)", "W",
-                stepSeries(best5, firstDay, endDay, maxCarryDays = 14)),
+                stepSeries(best5, firstDay, endDay, maxCarryDays = 14), madeByHardEfforts = true),
         ) + listOfNotNull(
             // Submaximal markers: no all-out effort needed, so they move whether or not you tested.
             Marker("HR at reference power", "Heart rate at a fixed power, temperature-adjusted, 28-day median (lower is fitter; changes are shown as % improvement)", "bpm",
@@ -170,7 +188,7 @@ object InsightsAnalyzer {
         val results = markers.map { analyzeMarker(it, rides, ctl, firstDay, endDay, sleepByDay) }
         val caveats = buildList {
             add("These are correlations in your own history, not proof of cause. Blocks overlap (weekly steps, 4-week horizon), so the number of truly independent observations is roughly a quarter of the window count.")
-            add("Best-effort markers (eFTP, 5-min power) only move when you actually ride hard, so blocks containing hard efforts can look better partly because they reveal fitness rather than build it.")
+            add("Best-effort markers (eFTP, 5-min power) only move when you actually ride hard: interval sessions produce the very efforts they're measured from. They're shown as trends, but not used to judge which training worked.")
             add("Aerobic efficiency is affected by heat, hydration, fatigue and indoor vs outdoor riding - see the temperature analysis.")
             if (results.all { it.windows < MIN_WINDOWS }) add("Not enough history yet - you need roughly 3+ months of rides with power and HR for meaningful results.")
         }
@@ -276,12 +294,12 @@ object InsightsAnalyzer {
                 // Sessions within one horizon share most of their response window, so count clusters, not sessions.
                 val nEff = clusters(v.map { it.second }, h).coerceAtLeast(1)
                 val se = dailySd / kotlin.math.sqrt(nEff.toDouble())
-                SessionTypeResponse(t, v.size, mean, mean - baseline, significant = se > 0 && kotlin.math.abs(mean - baseline) >= 2 * se)
+                SessionTypeResponse(t, v.size, mean, mean - baseline, significant = !m.madeByHardEfforts && se > 0 && kotlin.math.abs(mean - baseline) >= 2 * se)
             }
             .sortedByDescending { it.liftPct }
 
         if (windows.size < MIN_WINDOWS) {
-            return MarkerInsight(m.name, m.description, m.unit, h, windows.size, baseline, emptyList(), emptyList(), sessionTypes, emptyList(), emptyList())
+            return MarkerInsight(m.name, m.description, m.unit, h, windows.size, baseline, emptyList(), emptyList(), sessionTypes, emptyList(), emptyList(), madeByHardEfforts = m.madeByHardEfforts)
         }
 
         // --- Correlations ------------------------------------------------------------------------
@@ -307,7 +325,7 @@ object InsightsAnalyzer {
                 feature = f, spearman = rho, windows = windows.size,
                 responseTopThirdPct = order.takeLast(third).map { y[it] }.average(),
                 responseBottomThirdPct = order.take(third).map { y[it] }.average(),
-                significant = isSignificant(rho, nEff, alpha = 0.05 / tested),
+                significant = !m.madeByHardEfforts && isSignificant(rho, nEff, alpha = 0.05 / tested),
             )
         }.sortedByDescending { abs(it.spearman) }
 
@@ -342,7 +360,7 @@ object InsightsAnalyzer {
         // Same blocks, but features are hours of each training type (whole rides, as classified) plus
         // starting CTL and hours without power as controls, so each coefficient is "% marker change per
         // extra hour of this training in a block, the rest of the mix and your starting fitness held fixed".
-        val typeEffects = run {
+        val typeEffects = if (m.madeByHardEfforts) emptyList() else run {
             val types = TrainingType.entries.filter { t ->
                 val x = windows.map { it.typeHours.getValue(t) }
                 x.distinct().size >= 3 && x.max() - x.min() >= 1.0
@@ -394,6 +412,7 @@ object InsightsAnalyzer {
             bestBlocks = pick(windows.sortedByDescending { it.response }),
             worstBlocks = pick(windows.sortedBy { it.response }),
             typeEffects = typeEffects,
+            madeByHardEfforts = m.madeByHardEfforts,
         )
     }
 
@@ -462,7 +481,7 @@ object InsightsAnalyzer {
 
     private fun headlines(markers: List<MarkerInsight>): List<String> = buildList {
         for (m in markers) {
-            if (m.windows < MIN_WINDOWS) continue
+            if (m.windows < MIN_WINDOWS || m.madeByHardEfforts) continue
             // Skip features that just restate the marker or are dominated by the fitness baseline.
             // Lead with the kind of training (zones, session types) - that's the actionable question -
             // then volume/load, which often moves with it.

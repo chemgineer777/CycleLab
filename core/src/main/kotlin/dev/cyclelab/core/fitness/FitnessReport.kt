@@ -13,8 +13,15 @@ data class FtpEntry(val epochDay: Long, val ftp: Double)
 
 @Serializable
 data class AthleteSettings(
-    /** A single FTP to use for every ride. Takes precedence over [ftpHistory]. */
+    /**
+     * An FTP you set by hand. It applies from [ftpOverrideFromDay] onwards and takes precedence over
+     * [ftpHistory] there; older rides keep the FTP from your history or the estimate, so typing in
+     * today's FTP doesn't rescore years of training. With no start day it applies to every ride
+     * (tests and the command line's `--ftp`); the app always records the day you saved it.
+     */
     val ftpOverride: Double? = null,
+    /** First local day (epoch day) [ftpOverride] applies to; null = every ride. */
+    val ftpOverrideFromDay: Long? = null,
     /** Known FTP values over time (e.g. from tests); each applies from its date until the next. */
     val ftpHistory: List<FtpEntry> = emptyList(),
     val weightKg: Double? = null,
@@ -191,6 +198,8 @@ data class FitnessReport(
     val readinessTrend: List<TrendPoint> = emptyList(),
     /** Which kinds of training come before better rides for you (null until there's enough history). */
     val trainingResponse: dev.cyclelab.core.response.ResponseModelReport? = null,
+    /** The same model on the last 12 months only, findings capped at early signs (2+ years of history). */
+    val trainingResponseRecent: dev.cyclelab.core.response.ResponseModelReport? = null,
     /** Power-meter comparison; null unless rides came from two or more meters. */
     val powerMeters: PowerMeterReport? = null,
     /** Rides whose best efforts stand far above everything around them (possible power-meter errors). */

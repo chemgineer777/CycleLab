@@ -71,8 +71,10 @@ class WhatWorkedTest {
         println(summary)
         assertTrue(thr > 0.3 && z4 > 0.3, "threshold work should be positively associated with eFTP gains: $summary")
         assertTrue(thr > vo2 && z4 > z5, "threshold work should rank above VO2 work: $summary")
-        val eftpHeadline = r.insights.headlines.firstOrNull { it.startsWith("eFTP:") && "were followed by" in it }
-        assertTrue(eftpHeadline != null && "hreshold" in eftpHeadline && "bigger" in eftpHeadline, "eFTP headline should point at threshold work: $eftpHeadline")
+        // The ranking is still there to see, but eFTP never makes a "what worked" claim: the threshold
+        // sessions themselves produce the efforts eFTP is measured from (blind review, 2026-12-05).
+        assertTrue(r.insights.headlines.none { it.startsWith("eFTP") }, "eFTP headlines: ${r.insights.headlines}")
+        assertTrue(eftp.madeByHardEfforts && eftp.typeEffects.isEmpty() && eftp.correlations.none { it.significant })
     }
 
     /**

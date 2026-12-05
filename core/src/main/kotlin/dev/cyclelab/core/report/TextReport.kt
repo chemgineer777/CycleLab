@@ -1,5 +1,6 @@
 package dev.cyclelab.core.report
 
+import dev.cyclelab.core.insights.Evidence
 import dev.cyclelab.core.coach.CoachReport
 import dev.cyclelab.core.coach.FindingKind
 import dev.cyclelab.core.coach.SessionStatus
@@ -126,6 +127,11 @@ object TextReport {
 
         r.coach?.let { append(renderCoach(it)) }
         r.trainingResponse?.let { append(dev.cyclelab.core.response.ResponseText.render(it)) }
+        r.trainingResponseRecent?.let { recent ->
+            val early = recent.responses.filter { it.evidence == Evidence.LEANING }
+            appendLine("  Last 12 months only (${recent.rides} rides): " + if (early.isEmpty()) "nothing stands out."
+                else "early signs (not clear of chance) – " + early.joinToString { "${dev.cyclelab.core.response.ZoneDose.label(it.type).lowercase()} ${it.scorePerHourWeek.signed2()}" } + ".")
+        }
 
         r.wellness?.takeIf { it.hasAny }?.let { w ->
             h2("Wellness")
@@ -159,11 +165,14 @@ object TextReport {
         c.notes.forEach { appendLine("  • $it") }
 
         if (c.responses.isNotEmpty()) {
-            appendLine("\n  What works for you (fitness gain per extra hour in a 4-week block, weighted for ${c.goal.label.lowercase()}):")
-            appendLine(row("  Training", "%/hour", "%/100 TSS", "Evidence", "Last 12 wk", width = 13))
+            appendLine("\n  What works for you (aerobic fitness per extra aerobic-equivalent hour a week of time in each zone):")
+            appendLine(row("  Zone", "score/h·wk", "EF %/h·wk", "Evidence", "Last 12 wk", width = 13))
             c.responses.forEach {
-                appendLine(row("  " + it.type.label, it.perHourPct?.signed2() ?: "-", it.per100TssPct?.signed2() ?: "-",
-                    it.evidence.label, "${it.recentHours.f1()} h", width = 13))
+                appendLine(row("  " + dev.cyclelab.core.response.ZoneDose.label(it.type), it.scorePerHourWeek?.signed2() ?: "-", it.efficiencyPctPerHourWeek?.signed2() ?: "-",
+                    it.evidence.label, "${it.recentHours.f1()} h in zone", width = 13))
+            }
+            c.contrasts.filter { it.evidence.graded }.forEach {
+                appendLine("    ${dev.cyclelab.core.response.ZoneDose.label(it.better)} over ${dev.cyclelab.core.response.ZoneDose.label(it.worse)}, for the same load: ${it.scorePerHourWeek.signed2()} ±${it.scoreStdErr.f2()} (${it.evidence.label.lowercase()})")
             }
         }
 

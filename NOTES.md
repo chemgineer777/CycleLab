@@ -12,6 +12,72 @@ file paths, test output and error messages exactly as they were; don't paraphras
 - **Rejected approaches:** what was tried and why it was dropped.
 - **Open questions for the owner:**
 
+## 2026-12-05 09:10 UTC — `claude/project-thread-rt180a` (v0.3.7)
+
+- **Goal (owner):** "If I am getting fitter from training, why can it not determine what type of efforts make
+  this happen faster? Is it better if you limit the analysis to fewer types of efforts?" plus "Did the minutes
+  in zone do poorly because it didnt weight the zone by its intensity" and "What if you ignore all data without
+  power". Owner picked "Intensity-weighted zone time" on a decision card after the experiments below.
+- **Experiments (owner's data, hl 365, same folds; unseen-week skill):** labels +8.53%; 5 content buckets
+  +7.56%; 3 buckets +6.88%; zone time whole ride +5.54%, weighted 1/4/8/12/15 **+9.85%**; sustained-only
+  +2.63%, weighted +6.67%; labels without no-power rides +7.02% (587 of 1345 rides kept); 5 buckets without
+  no-power +7.11%. Nothing graded in any. Last 12 months: labels skill 14.0% (VO2max t 2.94, tempo t 3.96 =
+  early signs), weighted zone time 29.3% (nothing stands out). Null sims (100 seasons, simulated zone time):
+  weighted zone drift 5/6%, by-feel 7/6% vs labels 5/5% and 16/9% (types / intensity contrasts). Responder
+  sim (threshold 0.6, 3 years, truth on labels): labels 9/20, weighted zone 6/20, sustained 14/20, 3 buckets 1/20.
+  Scratch code: project `experiments/dose-variants-2026-12-05.patch` + `DoseVariantsTest-2026-12-05.kt`.
+- **Done:** `response/ZoneDose.kt`, `ResponseRide.zoneHours` + `dose()`/`realHours()`,
+  `FitnessAnalyzer.responseRides` fills zone time from `powerHist30s` and the ride's FTP; texts in report, coach,
+  CLI and `CoachScreen` say zones / same training load; `ZoneDoseTest`; zone-time calibration tests (drift 6%
+  types / 2% contrasts; by feel 11% / 1%). No ANALYSIS_VERSION change. versionCode 13 / "0.3.7".
+  Core 225 pass, app 208 pass. CLI on owner's data: skill +9.9%, nothing graded, last 12 months nothing stands out.
+
+## 2026-12-05 03:30 UTC — `claude/project-thread-rt180a` (v0.3.6)
+
+- **Goal (owner):** "I dont understand how it can find no trend ... after 5 years and 2000 hours. Would it
+  work better if it only analyzed the last year or two? Also wondering if the statistically significant
+  thing is too strict. This is to try to make people feel better about training." Agreed follow-ups:
+  (1) recency weighting + last 1–2 years variant, judged by unseen-week skill and calibration; (2) an
+  "early signs" tier below possible, clear/possible bars unchanged, coach acts only on graded results.
+- **Recency (owner's data, same validation folds = second half of history):** unweighted +6.0%; half-life
+  365 d +8.5%; 730 d +7.3%. Last 6 months only as the test window (68 rides, noisy): all −2.5%, hl365 −4.1%,
+  2-year-only +1.6%, 1-year-only +14.0% (60 rides). Null calibration (100 seasons): hl365 drift 5/5%,
+  by-feel 14/7% (types/intensity contrasts); recent-only histories (62 / 114 weeks) 4–10%. Showing the
+  main model AND a last-12-months look graded at full strength: 15–17% of null seasons graded something
+  → the recent look is capped at early signs.
+- **Done:** `halfLifeDays` (weighted Bayesian ridge, weights rescaled to row count), `validateFromDay`,
+  `maxEvidence`, `recentLook`, `Evidence.LEANING` + `Evidence.graded`, report/coach/text early-sign lines.
+  versionCode 12 / "0.3.6".
+- **Early-sign thresholds:** t ≥ 1.5, sameSign ≥ 0.85, family placebo p ≤ 0.25 (a looser 1.25 / 0.80 / 0.50
+  showed signs in 38% / 55% of null seasons; rejected).
+- **Owner-specific results:** in the project's private memory.
+
+## 2026-12-05 02:40 UTC — `claude/project-thread-rt180a` (v0.3.5)
+
+- **Goal (owner):** "Sure" to fixing the blind review's top findings (review:
+  project file `reviews/blind-review-2026-12-05.md`): (1) manual FTP rewrote the whole history; (2) drive
+  the coach from `ResponseModel`; (3) eFTP / 5-min power must not judge session types; (4) try a narrower
+  dose (minutes inside sustained ≥2 min efforts, power rides only, no HR dose), keep labels if it loses;
+  (5) calibration over ≥100 seeds incl. riders who train by feel. Randomised N-of-1 blocks: out of scope.
+- **Done:** `ftpOverrideFromDay` (+ app stamping/migration `stampFtpOverride`, CLI `--ftp-from`);
+  `TypeContrast` in `ResponseModel` (bootstrap/placebo SE of the difference, family-wise placebo p over
+  pairs); placebo now rotates tss/all-hours/no-power hours with type hours; `MAX_PLACEBO_P = 0.05` for both
+  grades (was 0.10 for POSSIBLE when skill > 0); coach uses only graded intensity contrasts × `aerobicWeight`;
+  `MarkerInsight.madeByHardEfforts` for eFTP / 5-min power; `ResponseSim` (shared simulator, `byFeel`);
+  `ResponseCalibrationTest`. versionCode 11 / "0.3.5". ANALYSIS_VERSION unchanged (5).
+- **Calibration (100 seasons each, before → after):** drifting form, single-type grades 11–17% → 4%;
+  intensity contrasts → 4%. Train-by-feel: single types 22–30% → 18%; intensity contrasts → 7%.
+  Power: VO2 responder graded 10/20 at 3 years (drift 0.02), unchanged by the tightening.
+- **Rejected (owner's data):** hard-effort dose: unseen-week skill +1.7% vs +6.0% for session
+  labels; on 100 train-by-feel sims it graded intensity contrasts in 11% vs 6%. Patch:
+  project file `experiments/hard-effort-dose-2026-12-05.patch` (adds `RideSummary.sustainedPowerSec`,
+  ANALYSIS_VERSION 6, `Dose.HARD_EFFORTS`).
+- **Effect on the owner's coach:** in the project's private memory (not here: public repo).
+- **Tests:** core 219 pass (`./gradlew :core:test`, ~5 min; calibration ~1 min of it); full app suite 208 pass. APK v0.3.5 signed `bd711c3e…63d27b` → `releases/cyclelab-v0.3.5-debug.apk`.
+- **Open:** single-type effects stay biased when training follows form (≤20% false grades in sims); fixes
+  would be a weekly-decision model or the randomised-block coach. Delayed-response kernel, meter fixed effects
+  and IF-as-mediator (review §6) not done.
+
 ## 2026-12-05 01:30 UTC — `claude/project-thread-wimv0a` (v0.3.4)
 
 - **Goal (owner):** separate the dose at an intensity from the resulting gain; use submaximal HR kinetics

@@ -95,8 +95,14 @@ class ResponseReportTest {
         assertTrue("<svg" in html, "eFTP chart")
         // Markers with nothing clear collapse to one line, the numbers tucked away.
         val plain = ResponseReportHtml.render(r, generatedDay = 20_000)
-        r.markers.filter { m -> m.blocks >= 8 && m.typeEffects.all { it.evidence == dev.cyclelab.core.insights.Evidence.UNCLEAR } && m.correlations.none { it.significant } }
+        r.markers.filter { m -> m.blocks >= 8 && !m.madeByHardEfforts && m.typeEffects.all { !it.evidence.graded } && m.correlations.none { it.significant } }
             .forEach { m -> assertTrue("Nothing stands out for ${m.name} yet" in plain, m.name) }
+        // eFTP and 5-min power are trends only: the intervals produce them, so they never judge training.
+        r.markers.filter { it.blocks >= 8 && it.madeByHardEfforts }.forEach { m ->
+            assertTrue("${m.name} comes from your hardest efforts" in plain, m.name)
+            assertTrue(m.typeEffects.isEmpty() && m.correlations.none { it.significant }, m.name)
+        }
+        assertTrue(r.markers.any { it.madeByHardEfforts })
     }
 
     /** The ride-by-ride model shows in the report (and so in the app), briefly when it finds nothing. */
@@ -108,17 +114,22 @@ class ResponseReportTest {
         val section = html.substringAfter("id=model>").substringBefore("</section>")
         assertTrue("What the model learned" in section)
         assertFalse("NaN" in html || "Infinity" in html)
-        if (m.responses.none { it.evidence != dev.cyclelab.core.insights.Evidence.UNCLEAR }) {
+        if (m.responses.none { it.evidence.graded }) {
             // Nothing found: one sentence up front, every number folded away.
-            assertTrue("Nothing stands out yet" in section, section)
-            assertTrue(section.substringBefore("<details>").count { it == '<' } < 12, "brief: $section")
-            m.responses.forEach { assertTrue(it.type.label in section.substringAfter("<details>"), it.type.label) }
+            assertTrue("Nothing clear yet" in section, section)
+            val earlyLines = if (m.responses.any { it.evidence == dev.cyclelab.core.insights.Evidence.LEANING }) 8 else 0
+            assertTrue(section.substringBefore("<details>").count { it == '<' } < 12 + earlyLines, "brief: $section")
+            m.responses.forEach { val l = dev.cyclelab.core.response.ZoneDose.label(it.type); assertTrue(l in section.substringAfter("<details>"), l) }
         }
-        // A finding gets the chart, and only graded rows are charted.
+        // A finding gets the chart; only graded rows and early signs are charted.
         val graded = m.copy(responses = m.responses.mapIndexed { i, t -> if (i == 0) t.copy(evidence = dev.cyclelab.core.insights.Evidence.CLEAR) else t })
         val shown = ResponseReportHtml.render(r.copy(model = graded), generatedDay = 20_000).substringAfter("id=model>").substringBefore("</section>")
-        assertFalse("Nothing stands out" in shown)
-        assertEquals(1, Regex("class=frow").findAll(shown).count())
+        assertFalse("Nothing clear yet" in shown)
+        assertEquals(1 + graded.responses.drop(1).count { it.evidence == dev.cyclelab.core.insights.Evidence.LEANING }, Regex("class=frow").findAll(shown).count())
+        // Early signs are labelled as such.
+        val early = m.copy(responses = m.responses.mapIndexed { i, t -> if (i == 0) t.copy(evidence = dev.cyclelab.core.insights.Evidence.LEANING, scorePerHourWeek = 0.2) else t.copy(evidence = dev.cyclelab.core.insights.Evidence.UNCLEAR) })
+        val earlyHtml = ResponseReportHtml.render(r.copy(model = early), generatedDay = 20_000)
+        assertTrue("Early sign</span> ${dev.cyclelab.core.response.ZoneDose.label(early.responses[0].type)} went with better rides" in earlyHtml, earlyHtml.substringAfter("id=model>").substringBefore("</section>"))
         // Short history: one line saying what it needs.
         val short = ResponseReportHtml.render(assertNotNull(ResponseReportBuilder.build(season(6))), generatedDay = 20_000)
         assertTrue("Not enough history yet" in short.substringAfter("id=model>").substringBefore("</section>"))

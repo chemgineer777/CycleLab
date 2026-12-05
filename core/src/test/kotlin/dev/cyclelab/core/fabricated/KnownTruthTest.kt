@@ -292,6 +292,22 @@ class KnownTruthTest {
         assertEquals("Set manually", o.current.ftpSource)
     }
 
+    @Test fun ftpOverrideFromADayLeavesOlderRidesAlone() {
+        // Typing in today's FTP must not rescore the history (blind review, 2026-12-05).
+        val start = LocalDate.of(2026, 2, 2)
+        val rides = (0 until 30).map { d -> RideAnalyzer.summarize(Synth.ride(at(start.plusDays(d * 2L)), listOf(3600 to 200), powerNoise = 0)) }
+        val hist = listOf(FtpEntry(start.toEpochDay(), 260.0))
+        val from = start.plusDays(40).toEpochDay()
+        val o = FitnessAnalyzer.analyze(rides, AthleteSettings(zoneId = "UTC", ftpHistory = hist, ftpOverride = 240.0, ftpOverrideFromDay = from), today = start.plusDays(60))
+        for (row in o.rides) assertEquals(if (row.epochDay >= from) 240.0 else 260.0, row.ftpUsed, 0.0, "day ${LocalDate.ofEpochDay(row.epochDay)}")
+        assertEquals(240.0, o.current.ftp)
+        assertTrue(o.current.ftpSource.startsWith("Set manually"))
+        // Without a history, older rides fall back to the estimate rather than the hand-set value.
+        val e = FitnessAnalyzer.analyze(rides, AthleteSettings(zoneId = "UTC", ftpOverride = 240.0, ftpOverrideFromDay = from), today = start.plusDays(60))
+        assertTrue(e.rides.filter { it.epochDay < from }.none { it.ftpUsed == 240.0 })
+        assertTrue(e.rides.filter { it.epochDay >= from }.all { it.ftpUsed == 240.0 })
+    }
+
     @Test fun timeZoneDayAndWeekBucketing() {
         // Sunday 2026-03-08 23:30 UTC = Monday 00:30 in Berlin = Sunday 16:30 in Los Angeles
         val ride = RideAnalyzer.summarize(Synth.ride(Instant.parse("2026-03-08T23:30:00Z"), listOf(3600 to 200)))
